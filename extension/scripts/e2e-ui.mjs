@@ -17,7 +17,7 @@ const repoRoot = path.resolve(extRoot, "..");
 const distChromium = path.join(extRoot, "dist", "chromium");
 const standinBg = path.join(here, "standin-background.mjs");
 const EXPECTED_EXT_ID = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
-const SAVE_SHOTS = process.env.E2E_SHOTS === "1";
+const SAVE_SHOTS = process.env.SCREENSHOTS === "1" || process.env.E2E_SHOTS === "1";
 const SHOTS_DIR = path.join(extRoot, ".e2e-ui-shots");
 
 function findChromiumExecutable() {

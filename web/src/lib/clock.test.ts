@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clockNeedsAdvice, clockWords } from './clock';
+import { clockNeedsAdvice, clockNeedsWarning, clockWarning, clockWords } from './clock';
 
 const account = { account: 'a_x', relay: 'https://relay.example', connected: true };
 
@@ -29,5 +29,15 @@ describe('clock words', () => {
 
   it('gives no advice for a small difference', () => {
     expect(clockNeedsAdvice({ clock: { ahead_ms: 30_000, corrected: false } })).toBe(false);
+    expect(clockNeedsWarning({ clock: { ahead_ms: 4 * 60_000, corrected: false } })).toBe(false);
+  });
+
+  it('warns on Today once Mast is at least five minutes behind', () => {
+    const s = { clock: { ahead_ms: 12 * 60_000 + 45_000, corrected: false }, capabilities: { platform: 'browser' } };
+    expect(clockNeedsWarning(s)).toBe(true);
+    expect(clockWarning(s)).toBe(
+      'Schedules and daily resets are running 12 minutes late because Mast only counts time while this browser is on.',
+    );
+    expect(clockNeedsWarning({ clock: { ahead_ms: 12 * 60_000, corrected: true } })).toBe(false);
   });
 });

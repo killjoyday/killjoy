@@ -381,7 +381,7 @@ async fn plain(
             }
             if !matches!(
                 name.as_str(),
-                "host" | "content-length" | "connection" | "transfer-encoding"
+                "host" | "content-length" | "connection" | "transfer-encoding" | "accept-encoding"
             ) {
                 headers.push((name, value));
             }

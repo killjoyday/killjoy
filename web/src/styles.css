@@ -604,6 +604,71 @@ main {
   gap: 20px 48px;
 }
 
+.today-totals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 20px 48px;
+}
+
+.figures-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px 40px;
+}
+
+.figure-hero .label.day-sentence {
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 24px;
+  margin-top: 4px;
+}
+
+@media (max-width: 760px) {
+  .today-totals {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+  }
+  .figures-secondary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 14px 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+}
+
+.today-notice {
+  max-width: 1120px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+}
+
+.today-notice + .today-notice {
+  border-top: 0;
+  margin-top: -20px;
+}
+
+.today-notice-title {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.today-notice p {
+  margin-top: 4px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.today-notice a {
+  font-weight: 600;
+}
+
 .figure .value {
   font-size: 56px;
   line-height: 1;

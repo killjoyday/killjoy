@@ -13,6 +13,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  addDomainInMatcherAdder,
+  authenticateEmailAccount,
+  capturePage,
+  capturePopup,
   distChromium,
   findChromiumExecutable,
   holdButton,
@@ -23,64 +27,12 @@ import {
   mastdBin,
   mastJson,
   repoRoot,
+  SAVE_SCREENSHOTS,
+  shotsDir,
   startLocalServices,
   startSiteServer,
   waitForCondition,
 } from "./e2e-helpers.mjs";
-
-const shotsDir = path.join(repoRoot, "design", "extension", "integrated");
-
-async function settlePage(page) {
-  await page.evaluate(() => document.fonts?.ready).catch(() => {});
-  await page.waitForTimeout(180);
-}
-
-async function capturePage(page, name, { sizes = [390, 1280], themes = ["light", "dark"] } = {}) {
-  const prevViewport = page.viewportSize();
-  for (const width of sizes) {
-    const height = width <= 420 ? 844 : 800;
-    await page.setViewportSize({ width, height });
-    for (const theme of themes) {
-      await page.emulateMedia({ colorScheme: theme });
-      await settlePage(page);
-      const suffix =
-        themes.length === 1
-          ? `${name}-${width}.png`
-          : `${name}-${width}-${theme}.png`;
-      await page.screenshot({
-        path: path.join(shotsDir, suffix),
-        fullPage: false,
-      });
-    }
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  if (prevViewport) {
-    await page.setViewportSize(prevViewport);
-  }
-}
-
-async function capturePopup(page, name) {
-  const prevViewport = page.viewportSize();
-  await page.setViewportSize({ width: 360, height: 580 });
-  for (const theme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme: theme });
-    await settlePage(page);
-    await page.screenshot({
-      path: path.join(shotsDir, `${name}-${theme}.png`),
-      fullPage: true,
-    });
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  if (prevViewport) {
-    await page.setViewportSize(prevViewport);
-  }
-}
-
-async function addDomainInMatcherAdder(page, domain) {
-  await page.getByRole("combobox", { name: "Kind", exact: true }).first().selectOption("domain");
-  await page.getByRole("combobox", { name: "Domain", exact: true }).first().fill(domain);
-  await page.getByRole("button", { name: "Add", exact: true }).first().click();
-}
 
 async function main() {
   for (const bin of [mastBin, mastdBin]) {
@@ -92,9 +44,8 @@ async function main() {
     throw new Error(`Missing built extension in ${distChromium}; run \`pnpm run build\` first.`);
   }
 
-  fs.mkdirSync(shotsDir, { recursive: true });
-  for (const f of fs.readdirSync(shotsDir)) {
-    if (f.endsWith(".png")) fs.rmSync(path.join(shotsDir, f));
+  if (SAVE_SCREENSHOTS) {
+    fs.mkdirSync(shotsDir, { recursive: true });
   }
 
   const chromiumExe = findChromiumExecutable();
@@ -355,22 +306,7 @@ async function main() {
       );
 
       // Sign in first on local accounts Worker so link tab goes straight to approval
-      const email = "integrated@example.com";
-      const authPage = await s.context.newPage();
-      await authPage.goto(`${accountsUrl}/`, { waitUntil: "domcontentloaded" });
-      await authPage.fill("#signin-email", email);
-      await authPage.click('#email-start-form button[type="submit"]');
-      const emailCode = await waitForCondition(async () => {
-        const res = await fetch(`${accountsUrl}/__dev/outbox`);
-        if (!res.ok) return null;
-        const { messages } = await res.json();
-        const msg = messages.find((m) => m.to_email === email);
-        const match = msg?.text_body?.match(/\b(\d{6})\b/);
-        return match ? match[1] : null;
-      }, "email verification code in /__dev/outbox");
-      await authPage.fill("#verify-code", emailCode);
-      await authPage.click('#email-verify-form button[type="submit"]');
-      await authPage.waitForURL("**/account", { timeout: 15_000 });
+      await authenticateEmailAccount(s.context, accountsUrl, "integrated@example.com");
 
       // Drive real First run "Sign in" button
       const appPage = await s.context.newPage();
@@ -752,8 +688,12 @@ async function main() {
       `Expected zero foreign-origin requests, got:\n${foreignRequests.join("\n")}`
     );
 
-    const shotCount = fs.readdirSync(shotsDir).filter((f) => f.endsWith(".png")).length;
-    console.log(`ALL INTEGRATED E2E ASSERTIONS PASSED! (${shotCount} screenshots saved to design/extension/integrated/)`);
+    if (SAVE_SCREENSHOTS) {
+      const shotCount = fs.readdirSync(shotsDir).filter((f) => f.endsWith(".png")).length;
+      console.log(`ALL INTEGRATED E2E ASSERTIONS PASSED! (${shotCount} screenshots in design/extension/integrated/)`);
+    } else {
+      console.log("ALL INTEGRATED E2E ASSERTIONS PASSED! (set SCREENSHOTS=1 to write screenshots)");
+    }
   } catch (err) {
     console.error("INTEGRATED E2E FAILURE:", err);
     if (errors.length) console.error("Captured console/page errors:\n", errors.join("\n"));

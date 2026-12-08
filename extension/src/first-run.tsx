@@ -17,7 +17,7 @@ import {
 const DEFAULT_RELAY = "https://relay.mast.day";
 const PRIVACY_URL = "https://mast.day/privacy";
 
-type Step = "welcome" | "sign-in" | "pair" | "standalone";
+type Step = "welcome" | "sign-in" | "pair" | "create" | "standalone";
 
 function friendlyError(e: unknown): string {
   if (e instanceof ApiError) return e.message;
@@ -111,6 +111,16 @@ export function FirstRun({
     );
   }
 
+  if (step === "create") {
+    return (
+      <CreateAccountFlow
+        api={api}
+        onBack={() => setStep("welcome")}
+        onDone={onComplete}
+      />
+    );
+  }
+
   if (step === "standalone") {
     return (
       <StandaloneFlow
@@ -158,6 +168,9 @@ export function FirstRun({
           </button>
           <button type="button" class="link-button fog" onClick={() => setStep("standalone")}>
             Use on this browser only
+          </button>
+          <button type="button" class="link-button fog" onClick={() => setStep("create")}>
+            Create account on a custom relay
           </button>
         </div>
       </footer>
@@ -674,6 +687,151 @@ function PairFlow({
         )}
         <button type="submit" class="button primary full" disabled={!ready}>
           {busy ? (asPerson ? "Joining…" : "Requesting code…") : asPerson ? "Join" : "Get pairing code"}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+// --------------------------------------------------- Create on custom relay
+
+function CreateAccountFlow({
+  api,
+  onBack,
+  onDone,
+}: {
+  api: ExtensionApi;
+  onBack: () => void;
+  onDone: (route: "today" | "devices") => void;
+}) {
+  const [deviceName, setDeviceName] = useState(() => defaultBrowserDeviceName());
+  const [relay, setRelay] = useState(DEFAULT_RELAY);
+  const [signupToken, setSignupToken] = useState("");
+  const [showToken, setShowToken] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdAccount, setCreatedAccount] = useState<string | null>(null);
+
+  const canSubmit = !busy && deviceName.trim().length > 0 && relay.trim().length > 0;
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await api.createAccount({
+        relay: relay.trim(),
+        signup_token: signupToken.trim(),
+        device_name: deviceName.trim(),
+      });
+      setCreatedAccount(created.account);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (createdAccount) {
+    return (
+      <main class="onboarding" id="main">
+        <div>
+          <h1>Account created</h1>
+          <p class="sentence-lead" style={{ marginTop: "14px" }}>
+            This browser is now the first device on your account. Link other devices anytime under Devices.
+          </p>
+          <p class="small muted" style={{ marginTop: "16px" }}>
+            Account {createdAccount.slice(0, 12)}… · Relay: {relayHost(relay)}
+          </p>
+        </div>
+        <footer class="onboarding-footer">
+          <button type="button" class="button primary full" onClick={() => onDone("today")}>
+            Go to Today
+          </button>
+          <div class="action-links">
+            <button type="button" class="link-button fog" onClick={() => onDone("devices")}>
+              View devices
+            </button>
+          </div>
+        </footer>
+      </main>
+    );
+  }
+
+  return (
+    <form
+      class="onboarding"
+      id="main"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (canSubmit) void submit();
+      }}
+    >
+      <div class="stack">
+        <p style={{ marginBottom: "4px" }}>
+          <button type="button" class="link-button small" onClick={onBack}>
+            Back
+          </button>
+        </p>
+        <h1>Create account</h1>
+        <p class="muted">
+          Creates a new account on a relay with this browser as the first device. All synced data is encrypted on this
+          browser first.
+        </p>
+        <Field label="Device name">
+          <input
+            type="text"
+            maxLength={48}
+            value={deviceName}
+            onInput={(e) => {
+              setDeviceName(e.currentTarget.value);
+              setError(null);
+            }}
+          />
+        </Field>
+        <Field label="Relay address">
+          <input
+            type="url"
+            maxLength={200}
+            value={relay}
+            onInput={(e) => {
+              setRelay(e.currentTarget.value);
+              setError(null);
+            }}
+          />
+        </Field>
+        <Field label="Signup token" help="Required if your relay uses invite-only signups.">
+          <input
+            type={showToken ? "text" : "password"}
+            maxLength={128}
+            autocomplete="off"
+            spellcheck={false}
+            placeholder="Token from your relay"
+            value={signupToken}
+            onInput={(e) => {
+              setSignupToken(e.currentTarget.value);
+              setError(null);
+            }}
+          />
+        </Field>
+        <p>
+          <button
+            type="button"
+            class="link-button small fog"
+            onClick={() => setShowToken(!showToken)}
+          >
+            {showToken ? "Hide token" : "Show token"}
+          </button>
+        </p>
+      </div>
+
+      <footer class="onboarding-footer">
+        {error && (
+          <p class="error-text" role="alert">
+            {error}
+          </p>
+        )}
+        <button type="submit" class="button primary full" disabled={!canSubmit}>
+          {busy ? "Creating account…" : "Create account"}
         </button>
       </footer>
     </form>

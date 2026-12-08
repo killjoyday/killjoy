@@ -18,9 +18,12 @@
 //
 // Usage:
 //   node extension/scripts/publish-chrome.mjs [--zip path/to/zip] [--publish]
+//   node extension/scripts/publish-chrome.mjs --status
 //
 // Without `--publish`, uploads a draft only and stops. With `--publish`, submits
 // the uploaded draft for Chrome Web Store review (`DEFAULT_PUBLISH`).
+// With `--status`, calls `fetchStatus` and prints the item's state, version,
+// and public key (not a secret) so it can be copied into `CHROMIUM_PUBLIC_KEY`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -43,23 +46,30 @@ const REQUIRED_ENV = [
   "CWS_REFRESH_TOKEN",
 ];
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   let zipPath = path.join(extRoot, "dist", `mast-chromium-${pkg.version}.zip`);
   let publish = false;
+  let status = false;
+  let zipExplicit = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--publish") {
       publish = true;
+    } else if (arg === "--status") {
+      status = true;
     } else if (arg === "--zip") {
       const next = argv[i + 1];
       if (!next) {
         throw new Error("--zip requires a path argument.");
       }
       zipPath = path.resolve(next);
+      zipExplicit = true;
       i += 1;
     } else if (arg === "-h" || arg === "--help") {
       console.log(
-        "Usage: node extension/scripts/publish-chrome.mjs [--zip <path>] [--publish]\n" +
+        "Usage:\n" +
+          "  node extension/scripts/publish-chrome.mjs [--zip <path>] [--publish]\n" +
+          "  node extension/scripts/publish-chrome.mjs --status\n" +
           "Required env: " +
           REQUIRED_ENV.join(", ")
       );
@@ -68,7 +78,49 @@ function parseArgs(argv) {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { zipPath, publish };
+  if (status && publish) {
+    throw new Error("--status cannot be combined with --publish.");
+  }
+  if (status && zipExplicit) {
+    throw new Error("--status cannot be combined with --zip.");
+  }
+  return { zipPath, publish, status };
+}
+
+function formatRevision(rev) {
+  if (!rev || typeof rev !== "object") return "none";
+  const state = typeof rev.state === "string" && rev.state ? rev.state : "unknown";
+  const channels = Array.isArray(rev.distributionChannels) ? rev.distributionChannels : [];
+  const versions = channels
+    .map((ch) => {
+      if (!ch || typeof ch !== "object") return null;
+      const v = typeof ch.crxVersion === "string" && ch.crxVersion ? ch.crxVersion : null;
+      const pct = typeof ch.deployPercentage === "number" ? `${ch.deployPercentage}%` : null;
+      if (v && pct) return `${v} (${pct})`;
+      return v ?? pct;
+    })
+    .filter(Boolean);
+  return versions.length > 0 ? `${state} (version ${versions.join(", ")})` : state;
+}
+
+export function formatStatusOutput(data, fallbackExtensionId = "") {
+  const itemId = typeof data?.itemId === "string" && data.itemId ? data.itemId : fallbackExtensionId;
+  const published = formatRevision(data?.publishedItemRevisionStatus);
+  const submitted = formatRevision(data?.submittedItemRevisionStatus);
+  const lines = [
+    `Item ID:          ${itemId || "unknown"}`,
+    `Published:        ${published}`,
+    `Submitted/draft:  ${submitted}`,
+  ];
+  if (typeof data?.lastAsyncUploadState === "string" && data.lastAsyncUploadState) {
+    lines.push(`Last upload:      ${data.lastAsyncUploadState}`);
+  }
+  if (typeof data?.publicKey === "string" && data.publicKey.trim()) {
+    lines.push(`Public key:       ${data.publicKey.trim()}`);
+  } else {
+    lines.push("Public key:       (not returned by fetchStatus)");
+  }
+  return lines.join("\n");
 }
 
 function readConfig(env) {
@@ -178,8 +230,15 @@ async function publishDraft(cfg, accessToken) {
 }
 
 async function main() {
-  const { zipPath, publish } = parseArgs(process.argv.slice(2));
+  const { zipPath, publish, status } = parseArgs(process.argv.slice(2));
   const cfg = readConfig(process.env);
+
+  if (status) {
+    const accessToken = await exchangeRefreshToken(cfg);
+    const itemStatus = await fetchStatus(cfg, accessToken);
+    console.log(formatStatusOutput(itemStatus, cfg.extensionId));
+    return;
+  }
 
   if (!fs.existsSync(zipPath)) {
     throw new Error(
@@ -211,7 +270,9 @@ async function main() {
   console.log(`Publish request accepted (state=${published.state ?? "submitted"}).`);
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
