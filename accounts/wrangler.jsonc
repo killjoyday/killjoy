@@ -54,9 +54,10 @@
     "EMAIL_FROM_ADDRESS": "sign-in@killjoy.day",
     "EMAIL_FROM_NAME": "Killjoy",
     // Providers without a client id are not offered.
-    "GOOGLE_CLIENT_ID": "",
+    // Google: OAuth client "Killjoy accounts" in the project killjoy-day.
+    "GOOGLE_CLIENT_ID": "24785038862-38r4k1ugpo4n8slubetqnpnoe1mfivdl.apps.googleusercontent.com",
     // GitHub: OAuth App "Killjoy" in the killjoyday organisation.
-    "GITHUB_CLIENT_ID": "",
+    "GITHUB_CLIENT_ID": "Ov23liWEObNVrbrl1pdu",
     // Never set to "1" in production.
     "DEV_EMAIL_OUTBOX": "0",
     "RL_SIGNIN_START_PERIOD_S": "60",
