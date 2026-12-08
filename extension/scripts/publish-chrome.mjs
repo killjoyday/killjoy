@@ -10,7 +10,7 @@
 //     https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/publish
 //
 // Required environment variables (never printed or logged):
-//   CWS_PUBLISHER_ID   Chrome Web Store publisher ID (UUID from Developer Dashboard -> Account)
+//   CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Developer Dashboard -> Publisher -> Settings)
 //   CWS_EXTENSION_ID   32-character Chrome Web Store item / extension ID
 //   CWS_CLIENT_ID      Google OAuth2 client ID
 //   CWS_CLIENT_SECRET  Google OAuth2 client secret
