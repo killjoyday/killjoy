@@ -290,6 +290,21 @@ export function listToolsForGrant(access: Access): McpToolDef[] {
   return ALL_TOOLS.filter((tool) => isToolAllowed(access, tool.name));
 }
 
+const TOOL_NAMES = new Set(ALL_TOOLS.map((tool) => tool.name));
+
+/**
+ * Writes one line to the Worker's logs for a tool call: the tool's name (or
+ * "unknown"), whether it worked, was refused or failed, and how long it took.
+ * Never the arguments, the result, an error message or the connection, so the
+ * logs say how the connector is used and where it breaks without saying who
+ * did what.
+ */
+export function logToolCall(name: string, outcome: "ok" | "refused" | "error", ms: number): void {
+  const line = JSON.stringify({ event: "tool_call", tool: TOOL_NAMES.has(name) ? name : "unknown", outcome, ms });
+  if (outcome === "ok") console.log(line);
+  else console.warn(line);
+}
+
 // Results are text only. A tool that returned `structuredContent` would have to
 // declare an `outputSchema` for ChatGPT, and the same JSON twice doubles the size.
 export function okResult(value: unknown): CallToolResult {

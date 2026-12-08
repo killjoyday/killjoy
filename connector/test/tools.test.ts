@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { logToolCall } from "../src/mcp.ts";
 import { TestDevice } from "../../sdk/ts/src/testing.ts";
 import { RELAY_URL, connectByPairing } from "./helpers.ts";
 
@@ -389,5 +390,27 @@ describe("connector MCP tools and grant filtering", () => {
     const cancelled = await app.callTool("cancel_retirement", { event: retired.data.event });
     expect(cancelled.isError).toBe(false);
     expect(cancelled.data.event).toBeTruthy();
+  });
+});
+
+describe("tool call logs", () => {
+  it("record the tool, the outcome and the time, and nothing a caller typed", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      logToolCall("status", "ok", 12);
+      logToolCall("grant_unlock", "refused", 30);
+      logToolCall("Reddit for 20 minutes please", "error", 5);
+      expect(log.mock.calls.map((c) => JSON.parse(c[0] as string))).toEqual([
+        { event: "tool_call", tool: "status", outcome: "ok", ms: 12 },
+      ]);
+      expect(warn.mock.calls.map((c) => JSON.parse(c[0] as string))).toEqual([
+        { event: "tool_call", tool: "grant_unlock", outcome: "refused", ms: 30 },
+        { event: "tool_call", tool: "unknown", outcome: "error", ms: 5 },
+      ]);
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
   });
 });

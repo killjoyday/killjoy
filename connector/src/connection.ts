@@ -16,6 +16,7 @@ import {
   callTool,
   handleInitialize,
   listToolsForGrant,
+  logToolCall,
 } from "./mcp.ts";
 import { getOAuthHelpers, revokeAllGrantsForConnection } from "./oauth.ts";
 import { SealedSqlStorage } from "./sealed-storage.ts";
@@ -369,6 +370,7 @@ export class Connection extends DurableObject<Env> {
       const meta = await this.#readMeta(storage);
       const cache = new EventCache(storage);
       const core = new Account(buildCoreSetup(client, { zone: meta.zone }));
+      const started = Date.now();
       try {
         const synced = await syncAccountCore({ client, core, cache });
         const result = await callTool(
@@ -383,8 +385,10 @@ export class Connection extends DurableObject<Env> {
           toolName,
           toolArgs,
         );
+        logToolCall(toolName, result.isError ? "refused" : "ok", Date.now() - started);
         return reply({ jsonrpc: "2.0", id, result });
       } catch (error) {
+        logToolCall(toolName, "error", Date.now() - started);
         if (error instanceof KilljoyError && error.code === "revoked") {
           await this.destroy();
           return { kind: "revoked" };

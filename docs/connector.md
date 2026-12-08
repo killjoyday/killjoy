@@ -27,7 +27,7 @@ What limits it:
 - the grant, which a person chooses and can narrow;
 - removal from any device or from the account page, after which devices rotate the keys;
 - storage: the identity, the account details and the cached events are sealed with AES-256-GCM under `STORE_KEY`, a Worker secret, with the connection id as associated data, so a copy of the Durable Object storage alone opens nothing;
-- no content in logs: no event bodies, rule text, tool arguments or tool results are logged.
+- no content in logs: no event bodies, rule text, tool arguments, tool results or error messages are logged. Each tool call writes one line, `{"event":"tool_call","tool":…,"outcome":"ok"|"refused"|"error","ms":…}`, with no connection or account id, so Workers Logs show how often each tool is used and where calls fail.
 
 ## Connecting
 
