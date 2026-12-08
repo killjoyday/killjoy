@@ -585,8 +585,9 @@ pub struct AccountLinkStartedView {
     pub id: String,
     /// Full URL on the accounts service (`https://accounts.killjoy.day/link/{id}`).
     pub url: String,
-    /// Six-character check code formatted `ABC-DEF`.
-    pub check_code: String,
+    /// Six-character check code formatted `ABC-DEF`, present only for
+    /// other-device links (`None` when `return_to` was supplied).
+    pub check_code: Option<String>,
     /// The link purpose that was started.
     pub purpose: AccountLinkPurposeView,
     /// When the link expires (milliseconds since Unix epoch, node clock).
@@ -603,12 +604,12 @@ pub struct AccountLinkStartedView {
 pub enum AccountLinkStateView {
     /// No sign-in link has been started on this device in this session.
     None,
-    /// Waiting for the person to finish signing in and confirm `check_code` in
-    /// the browser.
+    /// Waiting for the person to finish signing in in the browser.
+    /// `check_code` is present only for other-device links.
     Waiting {
         id: String,
         url: String,
-        check_code: String,
+        check_code: Option<String>,
         purpose: AccountLinkPurposeView,
         expires_at: i64,
     },

@@ -38,14 +38,14 @@ use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, Backend,
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus,
-    ContextResponse, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices,
-    ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
-    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState, Places,
-    ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted,
-    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing,
-    Status, Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed,
-    PREFIX,
+    CompleteAccountLink, ContextResponse, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent,
+    NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
+    Places, ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock,
+    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink,
+    StartPairing, Status, Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests,
+    UnlockRequestsQuery, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay,
+    WatchQuery, WayUsed, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -143,6 +143,7 @@ pub(crate) fn router_with_shutdown(
         .route("/account/status", get(account_sign_in_status))
         .route("/account/link", get(account_link))
         .route("/account/link/start", post(start_account_link))
+        .route("/account/link/complete", post(complete_account_link))
         .route("/account/link/cancel", post(cancel_account_link))
         .route("/account/detach", post(detach_account))
         .route("/pairing", get(pairing))
@@ -333,6 +334,14 @@ async fn start_account_link(
     input: Result<Json<StartAccountLink>, JsonRejection>,
 ) -> ApiResult<AccountLinkStarted> {
     s.backend.start_account_link(body(input)?).await.map(Json)
+}
+
+async fn complete_account_link(
+    State(s): State<AppState>,
+    input: Result<Json<CompleteAccountLink>, JsonRejection>,
+) -> ApiResult<serde_json::Value> {
+    s.backend.complete_account_link(body(input)?).await?;
+    Ok(Json(serde_json::json!({})))
 }
 
 async fn cancel_account_link(State(s): State<AppState>) -> ApiResult<AccountLinkCancelled> {

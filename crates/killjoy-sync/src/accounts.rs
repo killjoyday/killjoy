@@ -105,6 +105,7 @@ impl AccountsClient {
         name: &str,
         kind: ClientKind,
         purpose: LinkPurpose,
+        return_to: Option<&str>,
     ) -> Result<(), SyncError> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -113,6 +114,8 @@ impl AccountsClient {
             name: &'a str,
             kind: ClientKind,
             purpose: LinkPurpose,
+            #[serde(rename = "return", skip_serializing_if = "Option::is_none")]
+            return_to: Option<&'a str>,
         }
         let url = join_api_url(&self.base_url, "v1/links")?;
         let body = serde_json::to_vec(&Body {
@@ -121,15 +124,23 @@ impl AccountsClient {
             name,
             kind,
             purpose,
+            return_to,
         })
         .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
         self.send_raw(HttpMethod::Post, url, Some(body)).await?;
         Ok(())
     }
 
-    /// `GET /v1/links/{id}/answer`
-    pub async fn get_link_answer(&self, id: &str) -> Result<PairingBoxResponse, SyncError> {
-        let url = join_api_url(&self.base_url, &format!("v1/links/{id}/answer"))?;
+    /// `GET /v1/links/{id}/answer` (with `?code=...` for same-device links)
+    pub async fn get_link_answer(
+        &self,
+        id: &str,
+        code: Option<&str>,
+    ) -> Result<PairingBoxResponse, SyncError> {
+        let mut url = join_api_url(&self.base_url, &format!("v1/links/{id}/answer"))?;
+        if let Some(code) = code {
+            url.query_pairs_mut().append_pair("code", code);
+        }
         let bytes = self.send_raw(HttpMethod::Get, url, None).await?;
         serde_json::from_slice(&bytes)
             .map_err(|e| SyncError::InvalidResponse(format!("malformed link answer response: {e}")))

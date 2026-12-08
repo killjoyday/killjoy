@@ -26,15 +26,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use axum::Router;
+use serde::Deserialize;
 use tokio::sync::watch;
 
-use crate::{ApiError, Backend, PREFIX};
+use crate::{ApiError, Backend, CompleteAccountLink, PREFIX};
 
 /// One of the dashboard's built files.
 #[derive(Debug, Clone, Copy)]
@@ -305,9 +307,62 @@ fn loopback_router_with_shutdown(
         ]),
     };
     let assets = options.assets;
+    let return_backend = backend.clone();
     crate::server::router_with_shutdown(backend, sender, shutdown)
+        .route(
+            "/account/return",
+            get(move |query: Query<AccountReturnQuery>| {
+                let backend = return_backend.clone();
+                async move { account_return_page(backend, query.0).await }
+            }),
+        )
         .fallback(move |method: Method, request: Request| static_file(assets, method, request))
         .layer(middleware::from_fn_with_state(guard, check))
+}
+
+#[derive(Deserialize)]
+struct AccountReturnQuery {
+    #[serde(default)]
+    link: String,
+    #[serde(default)]
+    code: String,
+}
+
+const ACCOUNT_RETURN_OK_HTML: &str = "<!doctype html><html lang=en><meta charset=utf-8>\
+<title>Signed in — Killjoy</title>\
+<body><h1>Signed in</h1><p>You can close this tab and return to Killjoy.</p></body></html>";
+
+const ACCOUNT_RETURN_ERR_HTML: &str = "<!doctype html><html lang=en><meta charset=utf-8>\
+<title>Sign-in expired — Killjoy</title>\
+<body><h1>Sign-in expired</h1><p>This sign-in request is no longer active. Start again from Killjoy.</p></body></html>";
+
+/// Handles the browser redirect back from `accounts.killjoy.day` after
+/// approving a same-device sign-in from the desktop dashboard. Never echoes
+/// `code` into the response body.
+async fn account_return_page(backend: Arc<dyn Backend>, query: AccountReturnQuery) -> Response {
+    let ok = !query.link.trim().is_empty()
+        && !query.code.trim().is_empty()
+        && backend
+            .complete_account_link(CompleteAccountLink {
+                id: query.link,
+                code: query.code,
+            })
+            .await
+            .is_ok();
+    let (status, html) = if ok {
+        (StatusCode::OK, ACCOUNT_RETURN_OK_HTML)
+    } else {
+        (StatusCode::BAD_REQUEST, ACCOUNT_RETURN_ERR_HTML)
+    };
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 fn refuse(status: StatusCode, message: &str) -> Response {

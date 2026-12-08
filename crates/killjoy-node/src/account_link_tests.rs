@@ -5,7 +5,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use killjoy_api::{AccountLinkState, CreateAccount, DailyLimit, StartAccountLink, Template, Terms};
+use killjoy_api::{
+    AccountLinkState, CompleteAccountLink, CreateAccount, DailyLimit, StartAccountLink, Template,
+    Terms,
+};
 use killjoy_crypto::{b64, open_link_bundle, seal_link_answer, EncKeyPair, EncPublicKey, LinkId};
 use killjoy_model::{
     AccountId, Action, AttachAnswer, AttachOffer, ClientId, Envelope, LinkPurpose, Matcher,
@@ -275,6 +278,9 @@ struct FakeLinkRecord {
     name: String,
     kind: String,
     purpose: String,
+    return_to: Option<String>,
+    expected_code: Option<String>,
+    code_used: bool,
     answer_box: Option<String>,
     bundle_box: Option<String>,
 }
@@ -305,21 +311,29 @@ impl FakeAccounts {
         self.store.lock().unwrap().links[id].clone()
     }
 
-    fn answer_join(&self, id: &str, bundle_json: &str) {
+    fn answer_join(&self, id: &str, bundle_json: &str) -> Option<String> {
         let rec = self.link(id);
         let link_id = LinkId::from_base32(id).unwrap();
         let pk = EncPublicKey::from_b64(&rec.key_b64).unwrap();
         let boxed = seal_link_answer(&pk, &link_id, bundle_json.as_bytes()).unwrap();
-        self.store
-            .lock()
-            .unwrap()
-            .links
-            .get_mut(id)
-            .unwrap()
-            .answer_box = Some(boxed);
+        let mut st = self.store.lock().unwrap();
+        let entry = st.links.get_mut(id).unwrap();
+        entry.answer_box = Some(boxed);
+        if entry.return_to.is_some() {
+            let code = format!("code_{id}");
+            entry.expected_code = Some(code.clone());
+            entry.code_used = false;
+            Some(code)
+        } else {
+            None
+        }
     }
 
-    fn answer_attach(&self, id: &str, signup_ticket: Option<String>) -> EncKeyPair {
+    fn answer_attach(
+        &self,
+        id: &str,
+        signup_ticket: Option<String>,
+    ) -> (EncKeyPair, Option<String>) {
         let rec = self.link(id);
         let link_id = LinkId::from_base32(id).unwrap();
         let pk = EncPublicKey::from_b64(&rec.key_b64).unwrap();
@@ -332,14 +346,18 @@ impl FakeAccounts {
         })
         .unwrap();
         let boxed = seal_link_answer(&pk, &link_id, &plain).unwrap();
-        self.store
-            .lock()
-            .unwrap()
-            .links
-            .get_mut(id)
-            .unwrap()
-            .answer_box = Some(boxed);
-        page
+        let mut st = self.store.lock().unwrap();
+        let entry = st.links.get_mut(id).unwrap();
+        entry.answer_box = Some(boxed);
+        let code = if entry.return_to.is_some() {
+            let c = format!("code_{id}");
+            entry.expected_code = Some(c.clone());
+            entry.code_used = false;
+            Some(c)
+        } else {
+            None
+        };
+        (page, code)
     }
 
     fn answer_raw_box(&self, id: &str, box_b64: String) {
@@ -365,7 +383,7 @@ impl FakeAccounts {
 fn handle_accounts(
     store: &Arc<Mutex<AccountsStore>>,
     method: &str,
-    path: &str,
+    path_and_query: &str,
     body: &str,
 ) -> (u16, String) {
     let err = |status: u16, code: &str, msg: &str| {
@@ -374,6 +392,13 @@ fn handle_accounts(
             serde_json::json!({ "error": { "code": code, "message": msg } }).to_string(),
         )
     };
+    let (path, query) = path_and_query
+        .split_once('?')
+        .unwrap_or((path_and_query, ""));
+    let query_code = query.split('&').filter(|p| !p.is_empty()).find_map(|pair| {
+        pair.split_once('=')
+            .and_then(|(k, v)| (k == "code").then_some(v))
+    });
     let mut st = store.lock().unwrap();
     if method == "POST" && path == "/v1/links" {
         let v: serde_json::Value = serde_json::from_str(body).unwrap();
@@ -388,6 +413,9 @@ fn handle_accounts(
                 name: v["name"].as_str().unwrap().to_owned(),
                 kind: v["kind"].as_str().unwrap().to_owned(),
                 purpose: v["purpose"].as_str().unwrap().to_owned(),
+                return_to: v.get("return").and_then(|r| r.as_str()).map(str::to_owned),
+                expected_code: None,
+                code_used: false,
                 answer_box: None,
                 bundle_box: None,
             },
@@ -399,10 +427,21 @@ fn handle_accounts(
     };
     let parts: Vec<&str> = rest.split('/').collect();
     match (method, parts.as_slice()) {
-        ("GET", [id, "answer"]) => match st.links.get(*id).and_then(|l| l.answer_box.as_ref()) {
-            Some(boxed) => (200, serde_json::json!({ "box": boxed }).to_string()),
-            None => err(404, "not_found", "answer not written yet"),
-        },
+        ("GET", [id, "answer"]) => {
+            let Some(link) = st.links.get_mut(*id) else {
+                return err(404, "not_found", "answer not written yet");
+            };
+            let Some(boxed) = link.answer_box.clone() else {
+                return err(404, "not_found", "answer not written yet");
+            };
+            if link.return_to.is_some() {
+                if link.code_used || link.expected_code.as_deref() != query_code {
+                    return err(404, "not_found", "nothing here yet");
+                }
+                link.code_used = true;
+            }
+            (200, serde_json::json!({ "box": boxed }).to_string())
+        }
         ("PUT", [id, "bundle"]) => {
             if st.fail_bundle_put {
                 return err(409, "conflict", "bundle slot closed");
@@ -674,17 +713,19 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
             purpose: LinkPurpose::Attach,
             accounts_url: None,
             device_name: "Desktop".into(),
+            return_to: None,
         })
         .await
         .unwrap();
     assert!(started.url.ends_with(&format!("/link/{}", started.id)));
-    assert_eq!(started.check_code.len(), 7);
+    assert_eq!(started.check_code.as_deref().map(str::len), Some(7));
 
     // Verify what was posted to `POST /v1/links`.
     let posted = accounts.link(&started.id);
     assert_eq!(posted.purpose, "attach");
     assert_eq!(posted.kind, "device");
     assert_eq!(posted.name, "Desktop");
+    assert_eq!(posted.return_to, None);
 
     // Fake accounts page answers with a signup ticket pointing at our FakeRelay.
     let ticket_payload = b64(&serde_json::to_vec(&SignupTicketPayload {
@@ -696,7 +737,7 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
     })
     .unwrap());
     let ticket = format!("{ticket_payload}.{}", b64(&[7u8; 64]));
-    let page_key = accounts.answer_attach(&started.id, Some(ticket.clone()));
+    let (page_key, _) = accounts.answer_attach(&started.id, Some(ticket.clone()));
 
     let done = wait_link_done(&a).await;
     let (account_id, keeper_id) = match done {
@@ -735,6 +776,7 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
             purpose: LinkPurpose::Join,
             accounts_url: None,
             device_name: "Phone".into(),
+            return_to: None,
         })
         .await
         .unwrap();
@@ -760,6 +802,7 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
             purpose: LinkPurpose::Join,
             accounts_url: None,
             device_name: "Spare".into(),
+            return_to: None,
         })
         .await
         .unwrap();
@@ -776,6 +819,7 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
             purpose: LinkPurpose::Join,
             accounts_url: None,
             device_name: "Spare".into(),
+            return_to: None,
         })
         .await
         .unwrap();
@@ -797,10 +841,11 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
             purpose: LinkPurpose::Attach,
             accounts_url: None,
             device_name: "Desktop".into(),
+            return_to: None,
         })
         .await
         .unwrap();
-    let _page2 = accounts.answer_attach(&reattach.id, None);
+    let (_page2, _) = accounts.answer_attach(&reattach.id, None);
     match wait_link_done(&a).await {
         AccountLinkState::Failed { reason } => {
             assert!(
@@ -812,4 +857,123 @@ async fn link_client_creates_account_with_ticket_joins_and_attaches() {
     }
     // Because the new keeper was revoked back, A has no lingering active keeper.
     assert!(!a.account_sign_in_status().await.unwrap().signed_in);
+}
+
+#[tokio::test]
+async fn same_device_link_waits_for_return_code_and_rejects_wrong_code() {
+    let relay = FakeRelay::start().await;
+    let accounts = FakeAccounts::start().await;
+
+    // 1. Same-device new-account sign-in (purpose=Join, answered with Attach + ticket).
+    let (_dir_a, a) = open_node("Galaxy A56", &accounts.url);
+    let started = a
+        .start_account_link(StartAccountLink {
+            purpose: LinkPurpose::Join,
+            accounts_url: None,
+            device_name: "Galaxy A56".into(),
+            return_to: Some("https://accounts.killjoy.day/app/return".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.check_code, None);
+    assert_eq!(
+        accounts.link(&started.id).return_to.as_deref(),
+        Some("https://accounts.killjoy.day/app/return")
+    );
+
+    let ticket_payload = b64(&serde_json::to_vec(&SignupTicketPayload {
+        v: 1,
+        sub: "u_samedevice".into(),
+        relay: relay.url.clone(),
+        exp: START.plus(TimeMs::HOUR),
+        jti: "jti_same".into(),
+    })
+    .unwrap());
+    let ticket = format!("{ticket_payload}.{}", b64(&[9u8; 64]));
+    let (page_key, code) = accounts.answer_attach(&started.id, Some(ticket));
+    let code = code.expect("same-device link mints a code");
+
+    // Before the return code is delivered, the node stays Waiting.
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(matches!(
+        a.account_link_state().await.unwrap(),
+        AccountLinkState::Waiting {
+            check_code: None,
+            ..
+        }
+    ));
+
+    // Delivering the return code fetches the answer and completes account creation.
+    a.complete_account_link(CompleteAccountLink {
+        id: started.id.clone(),
+        code,
+    })
+    .await
+    .unwrap();
+    let account_id = match wait_link_done(&a).await {
+        AccountLinkState::Done {
+            purpose: LinkPurpose::Attach,
+            account,
+            keeper: Some(_),
+            ..
+        } => account,
+        other => panic!("expected Done attach, got {other:?}"),
+    };
+    let link_id = LinkId::from_base32(&started.id).unwrap();
+    let bundle_box = accounts.bundle_box(&started.id).expect("bundle uploaded");
+    let bundle_bytes = open_link_bundle(&page_key, &link_id, &bundle_box).unwrap();
+    let bundle_json = std::str::from_utf8(&bundle_bytes).unwrap().to_owned();
+
+    // 2. Same-device join on a second device.
+    let (_dir_b, b) = open_node("Laptop", &accounts.url);
+    let join = b
+        .start_account_link(StartAccountLink {
+            purpose: LinkPurpose::Join,
+            accounts_url: None,
+            device_name: "Laptop".into(),
+            return_to: Some("http://127.0.0.1:43210/return".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(join.check_code, None);
+    let join_code = accounts
+        .answer_join(&join.id, &bundle_json)
+        .expect("same-device join mints a code");
+    b.complete_account_link(CompleteAccountLink {
+        id: join.id.clone(),
+        code: join_code,
+    })
+    .await
+    .unwrap();
+    match wait_link_done(&b).await {
+        AccountLinkState::Done {
+            purpose: LinkPurpose::Join,
+            account,
+            ..
+        } => assert_eq!(account, account_id),
+        other => panic!("expected Done join, got {other:?}"),
+    }
+
+    // 3. Delivering a wrong code fails cleanly.
+    let (_dir_c, c) = open_node("Spare", &accounts.url);
+    let bad = c
+        .start_account_link(StartAccountLink {
+            purpose: LinkPurpose::Join,
+            accounts_url: None,
+            device_name: "Spare".into(),
+            return_to: Some("tab".into()),
+        })
+        .await
+        .unwrap();
+    let _real_code = accounts.answer_join(&bad.id, &bundle_json).unwrap();
+    c.complete_account_link(CompleteAccountLink {
+        id: bad.id.clone(),
+        code: "wrong-code".into(),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        wait_link_done(&c).await,
+        AccountLinkState::Failed { .. }
+    ));
 }

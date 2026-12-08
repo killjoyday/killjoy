@@ -153,7 +153,13 @@ export const accountSignInStatusBlocked: T.AccountSignInStatus = {
 export const startAccountLink: T.StartAccountLink = {
   "accounts_url": "https://accounts.killjoy.day",
   "device_name": "laptop",
-  "purpose": "join"
+  "purpose": "join",
+  "return": "http://127.0.0.1:47310/account/return"
+};
+
+export const completeAccountLink: T.CompleteAccountLink = {
+  "code": "one-time-return-code",
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 };
 
 export const accountLinkStarted: T.AccountLinkStarted = {

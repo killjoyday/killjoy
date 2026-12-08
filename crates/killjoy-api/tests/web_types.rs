@@ -233,7 +233,16 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<StartAccountLink>(json!({
                 "purpose": "join",
                 "accounts_url": testing::DEFAULT_ACCOUNTS_URL,
-                "device_name": "laptop"
+                "device_name": "laptop",
+                "return": "http://127.0.0.1:47310/account/return"
+            })),
+        ),
+        (
+            "completeAccountLink",
+            "CompleteAccountLink",
+            parse::<CompleteAccountLink>(json!({
+                "id": testing::ACCOUNT_LINK_ID,
+                "code": "one-time-return-code"
             })),
         ),
         (

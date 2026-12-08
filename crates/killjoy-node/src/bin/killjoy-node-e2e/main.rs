@@ -2973,6 +2973,7 @@ async fn bundle_sign_in_scenario(relay: &str, token: &str, dir: &Path) -> Result
             purpose: killjoy_model::LinkPurpose::Attach,
             accounts_url: Some(accounts.url.clone()),
             device_name: String::new(),
+            return_to: None,
         })
         .await?;
     let page_key = accounts.answer_attach(&attach.id)?;
@@ -3012,6 +3013,7 @@ async fn bundle_sign_in_scenario(relay: &str, token: &str, dir: &Path) -> Result
             purpose: killjoy_model::LinkPurpose::Join,
             accounts_url: Some(accounts.url.clone()),
             device_name: "Second".into(),
+            return_to: None,
         })
         .await?;
     accounts.answer_join(&join2.id, &bundle_json)?;
@@ -3074,6 +3076,7 @@ async fn bundle_sign_in_scenario(relay: &str, token: &str, dir: &Path) -> Result
             purpose: killjoy_model::LinkPurpose::Join,
             accounts_url: Some(accounts.url.clone()),
             device_name: "Third".into(),
+            return_to: None,
         })
         .await?;
     accounts.answer_join(&join3.id, &bundle_json)?;
@@ -3109,6 +3112,7 @@ async fn bundle_sign_in_scenario(relay: &str, token: &str, dir: &Path) -> Result
             purpose: killjoy_model::LinkPurpose::Join,
             accounts_url: Some(accounts.url.clone()),
             device_name: "Fourth".into(),
+            return_to: None,
         })
         .await?;
     accounts.answer_join(&join4.id, &bundle_json)?;
