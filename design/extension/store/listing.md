@@ -4,29 +4,28 @@
 
 Killjoy Screen Time
 
-## Summary (130 / 132 characters)
+## Summary (123 / 132 characters)
 
-Set screen time limits, schedules, and website rules you can't impulsively bypass, on this browser alone or synced across devices.
+Blocks the sites you choose on the limits you set, here or across your devices, and waits out your delay before coming off.
 
 ## Description
 
-Killjoy tracks the time you spend on websites and enforces the screen time rules you set.
+Killjoy stops you using the websites you asked it to stop, on the limits and schedules you set, however you feel about that at the time.
 
-Rules take effect as soon as you add them. To remove a rule, you ask to retire it and wait out the delay you chose when you created it (or ask an approver you named). A rule can block a site, a category, or a specific section such as YouTube Shorts or Instagram Reels, pause before a site opens, ask why you are opening it, or allow a limited way through such as a pass, a short wait, earned time, or an approver's unlock.
+A rule takes effect as soon as you add it, and removing one means asking to retire it and waiting out the delay you chose when you were being sensible (or asking someone you gave the key to). A rule can block a site, a category or a part of a site such as YouTube Shorts or Instagram Reels, make you wait before a page opens, ask why you are opening it, or leave a narrow way out with passes, a timed wait, earned time or someone else's approval.
 
 What the extension does:
 
-- Shows today's screen time, an hourly day line, a seven-day comparison, and active rules with their progress.
-- Tracks active tabs, audible media, and visible playing video so limits count real use rather than background tabs.
-- Enforces blocks, hidden page sections, wait pauses, and intent prompts. When a rule lifts, the block page returns you to the address you tried to open.
-- Lets you start a focus session or lock websites immediately from the toolbar popup.
-- Works on its own in this browser, synced with your other devices (such as Android or desktop) through end-to-end encrypted events, or beside the Killjoy desktop service when installed.
+- Counts your time in active tabs, audible media and visible playing video, and shows today's total, an hourly day line, a seven-day comparison and every active rule with its progress.
+- Enforces blocks, hidden page sections, wait pauses and intent prompts, and returns you to the address you tried to open once the rule lifts.
+- Starts a focus session or locks the browser straight from the toolbar popup, neither of which can be ended early.
+- Runs on its own in this browser, syncs with your other devices (Android or desktop) through end-to-end encrypted events, or hands off to the Killjoy desktop service when it is installed on the same computer.
 
 Privacy:
 
-- Your browsing activity and rules stay on your device or, when you link an account, are encrypted on your device before reaching the relay. The relay cannot read what sites you visit or what rules you have.
+- Your browsing history and rules stay on this browser or, when you link an account, are encrypted on your device before they reach the relay, so the relay cannot read what sites you visit or what rules you have.
 - If you sign in through accounts.killjoy.day, a copy of your account's keys is kept there so new devices can join; pairing with another device or setting a passkey lock avoids that copy.
-- No ads, no analytics, and no third-party tracking.
+- No ads, no analytics and no third-party tracking.
 
 ## Permission justifications
 
@@ -47,5 +46,5 @@ Generated from the built Chromium extension with `node extension/scripts/store-s
 - `03-builder.png` (1280×800): Rule builder with live plain-language preview and retirement terms.
 - `04-block-page.png` (1280×800): Block page showing the rule, usage over limit, end time, hold-to-use pass, and saved return address.
 - `05-first-run.png` (1280×800): First-run choice between signing in, pairing with a device, or using Killjoy on this browser only.
-- `promo-small.png` (440×280): Small promotional tile using the Killjoy mark and sea-night palette.
+- `promo-small.png` (440×280): Small promotional tile using the Killjoy mark on the night ground.
 - `promo-marquee.png` (1400×560): Marquee promotional tile using the Killjoy mark, day line, and progress meters.

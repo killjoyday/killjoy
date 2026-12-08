@@ -69,8 +69,8 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       width: ${width}px;
       height: ${height}px;
       overflow: hidden;
-      background: #0E2128;
-      color: #E3ECEA;
+      background: #17102b;
+      color: #f3ead3;
       font-family: 'Bricolage Grotesque', system-ui, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
@@ -94,7 +94,6 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
         width: 56px;
         height: 56px;
         flex: none;
-        border: 1px solid #24393F;
         border-radius: 13px;
         overflow: hidden;
       }
@@ -103,39 +102,39 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
         font-size: 52px;
         line-height: 1;
         font-weight: 700;
-        font-variation-settings: 'wght' 700, 'wdth' 75, 'opsz' 96;
-        letter-spacing: -0.02em;
-        color: #E3ECEA;
+        font-variation-settings: 'wght' 700, 'wdth' 88, 'opsz' 96;
+        letter-spacing: -0.035em;
+        color: #f3ead3;
       }
-      .brass-rule {
+      .sun-rule {
         width: 36px;
         height: 3px;
-        background: #E3B556;
+        background: #ffd60a;
         border-radius: 2px;
         margin-bottom: 14px;
       }
       .tagline {
         font-size: 20px;
-        line-height: 1.3;
+        line-height: 1.25;
         font-weight: 500;
-        color: #E3ECEA;
+        color: #f3ead3;
         letter-spacing: -0.01em;
       }
       .sub {
         margin-top: 8px;
         font-size: 13.5px;
         line-height: 1.4;
-        color: #8DA2A6;
+        color: #a79fc4;
       }
     </style></head><body>
       <div class="top">
         <div class="mark">${markSvg}</div>
-        <div class="wordmark">Killjoy</div>
+        <div class="wordmark">killjoy</div>
       </div>
       <div>
-        <div class="brass-rule"></div>
-        <div class="tagline">Screen time, by your rules.</div>
-        <div class="sub">Limits and schedules that wait out your delay.</div>
+        <div class="sun-rule"></div>
+        <div class="tagline">You tell it when to stop you, and it does.</div>
+        <div class="sub">Rules that wait out your delay before coming off.</div>
       </div>
     </body></html>`;
   }
@@ -151,7 +150,7 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       const x = i * 24 + 2;
       const h = m > 0 ? Math.max(4, Math.round((m / 40) * 116)) : 3;
       const y = 128 - h;
-      const fill = m > 0 ? "#5CC3CB" : "#1D4A52";
+      const fill = m > 0 ? "#f3ead3" : "#261c44";
       return `<rect x="${x}" y="${y}" width="18" height="${h}" rx="2" fill="${fill}" />`;
     })
     .join("");
@@ -175,7 +174,6 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       width: 68px;
       height: 68px;
       flex: none;
-      border: 1px solid #24393F;
       border-radius: 16px;
       overflow: hidden;
     }
@@ -184,28 +182,28 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       font-size: 72px;
       line-height: 1;
       font-weight: 700;
-      font-variation-settings: 'wght' 700, 'wdth' 75, 'opsz' 96;
-      letter-spacing: -0.02em;
+      font-variation-settings: 'wght' 700, 'wdth' 88, 'opsz' 96;
+      letter-spacing: -0.035em;
     }
     h1 {
       font-size: 32px;
       line-height: 1.2;
       font-weight: 500;
       letter-spacing: -0.02em;
-      color: #E3ECEA;
+      color: #f3ead3;
       max-width: 520px;
     }
     .sub {
       margin-top: 16px;
       font-size: 17px;
       line-height: 1.5;
-      color: #8DA2A6;
+      color: #a79fc4;
       max-width: 500px;
     }
-    .brass-rule {
+    .sun-rule {
       width: 40px;
       height: 3px;
-      background: #E3B556;
+      background: #ffd60a;
       border-radius: 2px;
       margin-top: 28px;
     }
@@ -213,7 +211,7 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       display: flex;
       flex-direction: column;
       gap: 28px;
-      border-left: 1px solid #24393F;
+      border-left: 1px solid #3a2f5e;
       padding-left: 56px;
     }
     .figure {
@@ -233,12 +231,12 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       font-size: 28px;
       font-weight: 600;
       font-variation-settings: 'wght' 600, 'wdth' 75, 'opsz' 36;
-      color: #8DA2A6;
+      color: #a79fc4;
       margin-right: 10px;
     }
     .figure-cap {
       font-size: 14px;
-      color: #8DA2A6;
+      color: #a79fc4;
       margin-top: 6px;
     }
     .meter-block {
@@ -255,16 +253,26 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
+      gap: 12px;
       font-size: 15px;
     }
     .meter-val {
       font-variant-numeric: tabular-nums;
-      color: #8DA2A6;
+      color: #a79fc4;
     }
-    .meter-val.brass { color: #E3B556; }
+    .meter-pill {
+      display: inline-block;
+      margin-left: 8px;
+      padding: 1px 7px;
+      border-radius: 4px;
+      background: #ffd60a;
+      color: #17102b;
+      font-size: 12px;
+      font-weight: 600;
+    }
     .meter-track {
       height: 5px;
-      background: #24393F;
+      background: #3a2f5e;
       border-radius: 3px;
       overflow: hidden;
     }
@@ -272,17 +280,17 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
       height: 100%;
       border-radius: 3px;
     }
-    .meter-fill.brass { background: #E3B556; }
-    .meter-fill.tide { background: #5CC3CB; }
+    .meter-fill.sun { background: #ffd60a; }
+    .meter-fill.ink { background: #f3ead3; }
   </style></head><body>
     <div>
       <div class="brand">
         <div class="mark">${markSvg}</div>
-        <div class="wordmark">Killjoy</div>
+        <div class="wordmark">killjoy</div>
       </div>
-      <h1>Screen time limits and schedules you can’t impulsively bypass.</h1>
-      <p class="sub">Rules take effect immediately across your browser and devices, and wait out your chosen delay before they can be removed.</p>
-      <div class="brass-rule"></div>
+      <h1>You tell it when to stop you, and it does, however you feel about that at the time.</h1>
+      <p class="sub">Limits and schedules across your browser and devices that take effect at once and wait out your delay before coming off.</p>
+      <div class="sun-rule"></div>
     </div>
     <div class="panel">
       <div>
@@ -293,29 +301,29 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
         <div class="figure-cap">Screen time across your devices today</div>
       </div>
       <svg width="576" height="162" viewBox="0 0 576 162" aria-hidden="true">
-        <line x1="0" y1="42" x2="576" y2="42" stroke="#24393F" stroke-width="1" />
-        <text x="574" y="36" text-anchor="end" fill="#8DA2A6" font-size="11" font-family="Bricolage Grotesque">30 min</text>
+        <line x1="0" y1="42" x2="576" y2="42" stroke="#3a2f5e" stroke-width="1" />
+        <text x="574" y="36" text-anchor="end" fill="#a79fc4" font-size="11" font-family="Bricolage Grotesque">30 min</text>
         ${barSvg}
-        <line x1="0" y1="133" x2="576" y2="133" stroke="#8DA2A6" stroke-width="1" />
-        <line x1="376" y1="12" x2="376" y2="152" stroke="#E3ECEA" stroke-width="1.5" />
-        <rect x="0" y="148" width="168" height="4" rx="2" fill="#E3B556" />
-        <rect x="216" y="148" width="192" height="4" rx="2" fill="#E3B556" />
-        <rect x="540" y="148" width="36" height="4" rx="2" fill="#E3B556" />
+        <line x1="0" y1="133" x2="576" y2="133" stroke="#a79fc4" stroke-width="1" />
+        <line x1="376" y1="12" x2="376" y2="152" stroke="#ff5c9d" stroke-width="1.5" />
+        <rect x="0" y="148" width="168" height="4" rx="2" fill="#ffd60a" />
+        <rect x="216" y="148" width="192" height="4" rx="2" fill="#ffd60a" />
+        <rect x="540" y="148" width="36" height="4" rx="2" fill="#ffd60a" />
       </svg>
       <div class="meter-block">
         <div class="meter-row">
           <div class="meter-head">
             <span>Social daily limit</span>
-            <span class="meter-val brass">49m of 45m · in force</span>
+            <span class="meter-val">49m of 45m<span class="meter-pill">in force</span></span>
           </div>
-          <div class="meter-track"><div class="meter-fill brass" style="width:100%"></div></div>
+          <div class="meter-track"><div class="meter-fill sun" style="width:100%"></div></div>
         </div>
         <div class="meter-row">
           <div class="meter-head">
             <span>Video cap</span>
             <span class="meter-val">41m of 1h</span>
           </div>
-          <div class="meter-track"><div class="meter-fill tide" style="width:68%"></div></div>
+          <div class="meter-track"><div class="meter-fill ink" style="width:68%"></div></div>
         </div>
       </div>
     </div>
