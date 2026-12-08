@@ -722,14 +722,44 @@ function handleApi(method, rawPath, body) {
   if (method === "POST" && pathname === "/account/link/start") {
     const id = `link_${state.nextId++}`;
     const purpose = body?.purpose === "attach" ? "attach" : "join";
-    const check_code = "482-917";
+    const sameDevice = typeof body?.return === "string" && body.return.length > 0;
+    const check_code = sameDevice ? undefined : "482-917";
     // Counted from the real clock, not the 15:40 anchor: the page compares it with the real time.
     const expires_at = Date.now() + 10 * MIN_MS;
     // Stay on the extension origin so E2E never makes an external request.
-    const linkUrl = chrome.runtime.getURL(`app.html#sign-in-check=${check_code}`);
-    const waiting = { state: "waiting", id, url: linkUrl, check_code, purpose, expires_at };
+    const linkUrl = chrome.runtime.getURL(
+      check_code ? `app.html#sign-in-check=${check_code}` : `app.html#sign-in-tab=${id}`,
+    );
+    const waiting = {
+      state: "waiting",
+      id,
+      url: linkUrl,
+      ...(check_code ? { check_code } : {}),
+      purpose,
+      expires_at,
+    };
     state.accountSignIn = { ...state.accountSignIn, link: waiting };
-    return { status: 200, body: { id, url: linkUrl, check_code, purpose, expires_at } };
+    return {
+      status: 200,
+      body: { id, url: linkUrl, ...(check_code ? { check_code } : {}), purpose, expires_at },
+    };
+  }
+  if (method === "POST" && pathname === "/account/link/complete") {
+    if (!state.accountSignIn.link || state.accountSignIn.link.state !== "waiting") {
+      return { status: 404, body: { error: { code: "not_found", message: "No active link" } } };
+    }
+    state.accountSignIn = {
+      ...state.accountSignIn,
+      has_account: true,
+      signed_in: true,
+      link: {
+        state: "done",
+        purpose: state.accountSignIn.link.purpose,
+        account: state.status.account?.account ?? "a_standin",
+        person: state.status.person,
+      },
+    };
+    return { status: 200, body: {} };
   }
   if (method === "GET" && pathname === "/account/link") {
     if (!state.accountSignIn.link) {

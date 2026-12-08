@@ -15,10 +15,14 @@ import {
   ACCOUNT_LINK_TTL_MS,
   AccountLink,
   AccountsClient,
+  b64,
+  EncKeyPair,
   type EventSubscription,
+  fromB64,
   type KilljoyEvent,
   KilljoyClient,
   KilljoyError,
+  linkIdBytes,
   type PairingCode,
   RelayError,
   SealedIndexedDbStorage,
@@ -44,8 +48,8 @@ export type Phase =
   | { kind: 'new' }
   /** Showing a code, waiting for a device to admit this browser. */
   | { kind: 'pairing'; code: PairingCode }
-  /** Waiting for the person to confirm sign-in in the browser. */
-  | { kind: 'signing_in'; url: string; checkCode: string; expiresAt: number }
+  /** Waiting for the person to confirm sign-in on another device. */
+  | { kind: 'signing_in'; url: string; checkCode: string | null; expiresAt: number }
   /** Admitted: reading the account. `ready` once the backlog is in. */
   | { kind: 'joined'; ready: boolean }
   /** A device took this browser's access away, or the grant ran out. */
@@ -66,6 +70,69 @@ export const grantOrderDisputes = signal<GrantOrderDispute[]>([]);
 
 /** What the web app calls itself when asking to join. */
 export const CLIENT_NAME = 'Web app';
+
+const PENDING_SIGN_IN_KEY = 'killjoy.pending_sign_in';
+
+interface PendingWebSignIn {
+  id: string;
+  sk: string;
+  baseUrl: string;
+  expiresAt: number;
+}
+
+/**
+ * Returns the same-device return URL for this page when the current origin is
+ * allowed by the accounts service (`https://app.killjoy.day` or loopback
+ * `http://127.0.0.1:<port>`). Returns `null` on other origins.
+ */
+export function sameDeviceReturnUrl(loc: Location = window.location): string | null {
+  if (loc.origin === 'https://app.killjoy.day') {
+    return `${loc.origin}${loc.pathname || '/'}`;
+  }
+  if (/^http:\/\/127\.0\.0\.1:\d+$/.test(loc.origin)) {
+    return `${loc.origin}${loc.pathname || '/'}`;
+  }
+  return null;
+}
+
+function takeReturnCode(
+  loc: Location = window.location,
+  hist: History = window.history,
+): { link: string; code: string } | null {
+  const params = new URLSearchParams(loc.search);
+  const link = params.get('link');
+  const code = params.get('code');
+  if (!link || !code) return null;
+  params.delete('link');
+  params.delete('code');
+  const query = params.toString();
+  hist.replaceState(hist.state, '', `${loc.pathname}${query ? `?${query}` : ''}${loc.hash}`);
+  return { link, code };
+}
+
+function savePendingSignIn(pending: PendingWebSignIn): void {
+  sessionStorage.setItem(PENDING_SIGN_IN_KEY, JSON.stringify(pending));
+}
+
+function takePendingSignIn(): PendingWebSignIn | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_SIGN_IN_KEY);
+    sessionStorage.removeItem(PENDING_SIGN_IN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingWebSignIn>;
+    if (
+      typeof parsed.id === 'string' &&
+      typeof parsed.sk === 'string' &&
+      typeof parsed.baseUrl === 'string' &&
+      typeof parsed.expiresAt === 'number'
+    ) {
+      return parsed as PendingWebSignIn;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 type Listener = (message: WatchMessage) => void;
 
@@ -96,8 +163,11 @@ export class Session {
     const storage = new SealedIndexedDbStorage('killjoy-web-app');
     const [client] = await Promise.all([KilljoyClient.open({ storage }), loadCore()]);
     const session = new Session(client, storage);
+    const returned = client.state !== 'joined' ? takeReturnCode() : null;
     if (client.state === 'joined') {
       void session.#join();
+    } else if (returned) {
+      void session.#completeReturnedSignIn(returned.link, returned.code);
     } else if (client.state === 'pairing') {
       const code = client.pendingPairing();
       if (code && code.expiresAt > Date.now()) {
@@ -127,14 +197,22 @@ export class Session {
   }
 
   /**
-   * Starts a sign-in link (`purpose: "join"`) against the accounts service,
-   * returns the link URL to open, and polls in the background until the
-   * bundle arrives, then joins this browser as an `app` client.
+   * Starts a sign-in against the accounts service.
+   *
+   * On same-device sign-in (default when this origin is allowlisted), saves the
+   * ephemeral key in `sessionStorage` and redirects the tab to the accounts
+   * service, which returns here with a single-use `?link=&code=` pair.
+   * When `otherDevice` is true (or on a non-allowlisted origin), shows a check
+   * code and polls until approved on another device.
    */
-  async startSignIn(baseUrl = accountsUrl): Promise<{ url: string; checkCode: string; expiresAt: number }> {
+  async startSignIn(
+    baseUrl = accountsUrl,
+    options?: { otherDevice?: boolean },
+  ): Promise<{ url: string; checkCode: string | null; expiresAt: number; redirected: boolean }> {
     this.#abort?.abort();
     const accounts = new AccountsClient({ baseUrl });
     const link = AccountLink.generate();
+    const returnTo = options?.otherDevice ? null : sameDeviceReturnUrl();
     try {
       await accounts.createLink({
         id: link.id,
@@ -142,6 +220,7 @@ export class Session {
         name: CLIENT_NAME,
         kind: 'app',
         purpose: 'join',
+        ...(returnTo ? { return: returnTo } : {}),
       });
     } catch (error) {
       link.zeroize();
@@ -149,10 +228,60 @@ export class Session {
     }
     const url = accounts.linkUrl(link.id);
     const expiresAt = Date.now() + ACCOUNT_LINK_TTL_MS;
-    const started = { url, checkCode: link.checkCode, expiresAt };
-    phase.value = { kind: 'signing_in', ...started };
+    if (returnTo) {
+      const secret = link.secretKeyBytes();
+      try {
+        savePendingSignIn({ id: link.id, sk: b64(secret), baseUrl, expiresAt });
+      } finally {
+        secret.fill(0);
+        link.zeroize();
+      }
+      window.location.assign(url);
+      return { url, checkCode: null, expiresAt, redirected: true };
+    }
+    const started = { url, checkCode: link.checkCode, expiresAt, redirected: false };
+    phase.value = { kind: 'signing_in', url, checkCode: link.checkCode, expiresAt };
     void this.#awaitSignIn(accounts, link, expiresAt);
     return started;
+  }
+
+  async #completeReturnedSignIn(linkId: string, code: string): Promise<void> {
+    const pending = takePendingSignIn();
+    if (!pending || pending.id !== linkId) {
+      phase.value = {
+        kind: 'failed',
+        message: 'This sign-in could not be completed in this tab. Try signing in again.',
+      };
+      return;
+    }
+    if (Date.now() >= pending.expiresAt) {
+      phase.value = {
+        kind: 'failed',
+        message: 'Sign-in expired before it was finished. Try signing in again.',
+      };
+      return;
+    }
+    const secret = fromB64(pending.sk);
+    const link = AccountLink.fromParts(linkIdBytes(pending.id), EncKeyPair.fromBytes(secret));
+    secret.fill(0);
+    try {
+      const accounts = new AccountsClient({ baseUrl: pending.baseUrl });
+      const box = await accounts.getLinkAnswer(link.id, code);
+      const answer = link.openAnswer(box);
+      if (answer.kind !== 'join') {
+        phase.value = {
+          kind: 'failed',
+          message: 'No Killjoy account is set up yet. Set up Killjoy on a phone or computer first, then sign in here.',
+        };
+        return;
+      }
+      await this.client.joinFromBundle(answer.bundle, { name: CLIENT_NAME });
+      await this.#join();
+    } catch (error) {
+      phase.value = { kind: 'failed', message: message(error) };
+    } finally {
+      link.zeroize();
+    }
   }
 
   cancelSignIn(): void {
@@ -176,7 +305,7 @@ export class Session {
           const waiting = error instanceof RelayError ? error.relayCode === 'not_found' || error.retryable : true;
           if (!waiting) throw error;
           if (Date.now() >= expiresAt) {
-            phase.value = { kind: 'failed', message: 'The sign-in link expired before it was confirmed.' };
+            phase.value = { kind: 'failed', message: 'Sign-in expired before it was confirmed.' };
             return;
           }
           const retryAfterMs = error instanceof RelayError ? (error.retryAfterMs ?? 0) : 0;
@@ -189,7 +318,7 @@ export class Session {
       if (answer.kind !== 'join') {
         phase.value = {
           kind: 'failed',
-          message: 'This sign-in has no Killjoy account yet. Create an account on a device first, then sign in here.',
+          message: 'No Killjoy account is set up yet. Set up Killjoy on a phone or computer first, then sign in here.',
         };
         return;
       }

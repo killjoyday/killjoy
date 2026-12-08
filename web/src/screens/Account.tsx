@@ -6,8 +6,60 @@ import { href } from '../lib/route';
 import { api, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
 import { Confirm, Loading } from '../ui/common';
 
+const PRIVACY_URL = 'https://killjoy.day/privacy';
+
 function message(e: unknown): string {
   return e instanceof ApiError ? e.message : String(e);
+}
+
+/**
+ * Returns the same-device return destination for this browser context:
+ * `"tab"` inside the browser extension, or `http://127.0.0.1:<port>/account/return`
+ * on the local loopback dashboard. Returns `undefined` elsewhere.
+ */
+function sameDeviceReturnTarget(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const { protocol, hostname, port } = window.location;
+  if (protocol === 'chrome-extension:' || protocol === 'moz-extension:') {
+    return 'tab';
+  }
+  if (protocol === 'http:' && (hostname === '127.0.0.1' || hostname === 'localhost') && port) {
+    return `http://127.0.0.1:${port}/account/return`;
+  }
+  return undefined;
+}
+
+function isBrowserContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.protocol === 'chrome-extension:' || window.location.protocol === 'moz-extension:';
+}
+
+function friendlyBlockedReason(reason: string | undefined): string {
+  if (!reason) return 'Sign-in cannot be turned on from this device right now.';
+  const lower = reason.toLowerCase();
+  if (lower.includes('revoked')) return 'This device was removed from your account.';
+  if (lower.includes('issue') || lower.includes('permission')) {
+    return 'This device does not have permission to add new devices.';
+  }
+  if (lower.includes('connect') || lower.includes('offline') || lower.includes('relay')) {
+    return 'Connect to the internet first to turn on sign-in.';
+  }
+  return 'Sign-in cannot be turned on from this device right now.';
+}
+
+function HowSignInWorks() {
+  return (
+    <details style={{ marginTop: '8px' }}>
+      <summary class="small muted">How this works</summary>
+      <p class="small muted measure" style={{ marginTop: '6px' }}>
+        Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. Locking with a
+        passkey encrypts that copy under your passkey so Killjoy can’t open it.{' '}
+        <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+          Privacy
+        </a>
+      </p>
+    </details>
+  );
 }
 
 export function Account() {
@@ -19,7 +71,7 @@ export function Account() {
           <div>
             <h1>Account</h1>
             <p>
-              Sign-in is managed on a device. What this browser may do is under{' '}
+              Account settings are managed on one of your devices. See what this browser can do under{' '}
               <a href={href('browser')}>This browser</a>.
             </p>
           </div>
@@ -32,13 +84,15 @@ export function Account() {
 
 function DeviceAccount() {
   const s = status.value;
+  const browser = isBrowserContext();
+  const thisDevice = browser ? 'this browser' : 'this computer';
   const [info, setInfo] = useState<AccountSignInStatus | null>(null);
   const [link, setLink] = useState<AccountLinkState | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [confirmDetach, setConfirmDetach] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   const loadStatus = async () => {
     try {
@@ -68,8 +122,8 @@ function DeviceAccount() {
         if (next.state === 'done') {
           setNotice(
             next.purpose === 'join'
-              ? `Signed in to account ${next.account}.`
-              : `Sign-in attached to account ${next.account}.`,
+              ? `Signed in. ${browser ? 'This browser' : 'This computer'} is syncing with your account.`
+              : 'Sign-in is on. New devices can now join by signing in.',
           );
           await Promise.all([refreshStatus(), refreshDevices(), loadStatus()]);
         } else if (next.state === 'failed') {
@@ -92,11 +146,47 @@ function DeviceAccount() {
     };
   }, [link?.state]);
 
-  const startLink = async (purpose: LinkPurpose) => {
+  const startSignIn = async (purpose: LinkPurpose, sameDevice = true) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
+      const returnTo = sameDevice ? sameDeviceReturnTarget() : undefined;
+      const started = await api.startAccountLink({
+        purpose,
+        ...(returnTo ? { return: returnTo } : {}),
+      });
+      setLink({
+        state: 'waiting',
+        id: started.id,
+        url: started.url,
+        check_code: started.check_code,
+        purpose: started.purpose,
+        expires_at: started.expires_at,
+      });
+      if (sameDevice) {
+        try {
+          window.open(started.url, '_blank', 'noopener,noreferrer');
+        } catch {
+          // Blocked popups still leave the clickable button below.
+        }
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchToOtherDevice = async (purpose: LinkPurpose) => {
+    setBusy(true);
+    setError(null);
+    try {
+      try {
+        await api.cancelAccountLink();
+      } catch {
+        // Ignore if already finished or absent.
+      }
       const started = await api.startAccountLink({ purpose });
       setLink({
         state: 'waiting',
@@ -106,12 +196,6 @@ function DeviceAccount() {
         purpose: started.purpose,
         expires_at: started.expires_at,
       });
-      // Open in a new tab when allowed; the URL is also shown below.
-      try {
-        window.open(started.url, '_blank', 'noopener,noreferrer');
-      } catch {
-        // Blocked popups still leave the clickable URL below.
-      }
     } catch (e) {
       setError(message(e));
     } finally {
@@ -119,13 +203,13 @@ function DeviceAccount() {
     }
   };
 
-  const cancelLink = async () => {
+  const cancelSignIn = async () => {
     setBusy(true);
     setError(null);
     try {
       await api.cancelAccountLink();
       setLink(null);
-      setNotice('Cancelled the sign-in link.');
+      setNotice('Sign-in cancelled.');
       await loadStatus();
     } catch (e) {
       if (e instanceof ApiError && e.kind === 'not_found') setLink(null);
@@ -135,14 +219,14 @@ function DeviceAccount() {
     }
   };
 
-  const detach = async () => {
+  const signOutNewDevices = async () => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       await api.detachAccount();
-      setConfirmDetach(false);
-      setNotice('Detached sign-in. Stream keys were rotated; new devices will need pairing unless you attach a sign-in again.');
+      setConfirmSignOut(false);
+      setNotice('Signed out everywhere new. Devices already in your account keep working.');
       await Promise.all([refreshStatus(), refreshDevices(), loadStatus()]);
     } catch (e) {
       setError(message(e));
@@ -152,63 +236,41 @@ function DeviceAccount() {
   };
 
   const waiting = link?.state === 'waiting' ? link : null;
+  const accountsPageUrl = `${(info?.accounts_url || 'https://accounts.killjoy.day').replace(/\/+$/, '')}/account`;
 
   return (
     <div class="page">
       <header class="page-head">
         <div>
           <h1>Account</h1>
-          <p>Sign-in for this account: join new devices without pairing, attach a sign-in, or detach it.</p>
+          <p>
+            {!info?.has_account
+              ? `Sign in to sync rules and screen time across your devices.`
+              : info.signed_in
+                ? 'New devices can join your account by signing in.'
+                : 'New devices currently join by pairing.'}
+          </p>
         </div>
       </header>
 
       {loading && !info ? (
-        <Loading what="Loading sign-in status" />
+        <Loading what="Loading account" />
       ) : (
         <>
-          <section class="section" aria-labelledby="sign-in-state">
+          <section class="section" aria-labelledby="account-state">
             <div class="section-head">
-              <h2 id="sign-in-state">Sign-in</h2>
+              <h2 id="account-state">Status</h2>
             </div>
             <dl class="kv">
-              <dt>Status</dt>
+              <dt>Account</dt>
               <dd>
                 {!info?.has_account
-                  ? 'Not signed in (this device has no account yet)'
+                  ? `Not signed in (${thisDevice} only)`
                   : info.signed_in
                     ? 'Signed in'
-                    : 'Not signed in (account uses pairing only)'}
+                    : 'Signed in on devices only (pairing)'}
               </dd>
-              {s?.account && !s.account.revoked && (
-                <>
-                  <dt>Account</dt>
-                  <dd>
-                    <code>{s.account.account}</code> on <code>{s.account.relay}</code>
-                  </dd>
-                </>
-              )}
-              {info?.signed_in && info.keeper && (
-                <>
-                  <dt>Keeper</dt>
-                  <dd>
-                    <code>{info.keeper}</code>{' '}
-                    <span class="muted">(kept in your sign-in bundle; never listed under Devices)</span>
-                  </dd>
-                </>
-              )}
-              {info?.accounts_url && (
-                <>
-                  <dt>Service</dt>
-                  <dd>
-                    <code>{info.accounts_url}</code>
-                  </dd>
-                </>
-              )}
             </dl>
-            <p class="small muted measure" style={{ marginTop: '12px' }}>
-              In default sign-in mode, the accounts service holds the sign-in bundle and could read your account’s data;
-              passkey lock keeps the bundle encrypted under your passkey so the service can’t open it.
-            </p>
           </section>
 
           {notice && (
@@ -223,124 +285,231 @@ function DeviceAccount() {
           )}
 
           {waiting ? (
-            <section class="section" aria-labelledby="sign-in-link">
+            <section class="section" aria-labelledby="sign-in-waiting">
               <div class="section-head">
-                <h2 id="sign-in-link">Confirm in your browser</h2>
+                <h2 id="sign-in-waiting">
+                  {waiting.check_code ? 'Sign in on another device' : 'Finish signing in'}
+                </h2>
               </div>
               <div class="pairing measure" aria-live="polite">
-                <p>
-                  Open{' '}
-                  <a href={waiting.url} target="_blank" rel="noopener noreferrer">
-                    {waiting.url}
-                  </a>{' '}
-                  and check that the browser page shows this exact code before confirming:
-                </p>
-                <p class="pairing-code" aria-label={`Check code ${waiting.check_code.split('').join(' ')}`}>
-                  {waiting.check_code}
-                </p>
-                <p class="muted">
+                {waiting.check_code ? (
+                  <>
+                    <p>
+                      Open{' '}
+                      <a href={waiting.url} target="_blank" rel="noopener noreferrer">
+                        {waiting.url}
+                      </a>{' '}
+                      on another device and confirm the code below:
+                    </p>
+                    <p class="pairing-code" aria-label={`Check code ${waiting.check_code.split('').join(' ')}`}>
+                      {waiting.check_code}
+                    </p>
+                    <p class="small muted">
+                      This code must match the code shown on the page, so that nobody else’s device can be added to your
+                      account.
+                    </p>
+                  </>
+                ) : (
+                  <p>Finish signing in in the browser tab that opened.</p>
+                )}
+                <p class="muted" style={{ marginTop: '8px' }}>
                   {waiting.expires_at <= now.value
-                    ? 'This link has expired.'
-                    : `Waiting for confirmation. Expires at ${clock(waiting.expires_at, zone.value)} (${relative(waiting.expires_at, now.value)}).`}
+                    ? 'Sign-in expired.'
+                    : `Waiting for sign-in. Expires at ${clock(waiting.expires_at, zone.value)} (${relative(waiting.expires_at, now.value)}).`}
                 </p>
                 <div class="row" style={{ marginTop: '12px' }}>
                   <a class="button primary" href={waiting.url} target="_blank" rel="noopener noreferrer">
                     Open sign-in page
                   </a>
-                  <button type="button" class="button quiet" disabled={busy} onClick={() => void cancelLink()}>
-                    {busy ? 'Cancelling…' : 'Cancel link'}
+                  {!waiting.check_code && (
+                    <button
+                      type="button"
+                      class="button"
+                      disabled={busy}
+                      onClick={() => void switchToOtherDevice(waiting.purpose)}
+                    >
+                      Sign in on another device instead
+                    </button>
+                  )}
+                  <button type="button" class="button quiet" disabled={busy} onClick={() => void cancelSignIn()}>
+                    {busy ? 'Cancelling…' : 'Cancel'}
                   </button>
                 </div>
               </div>
             </section>
           ) : info ? (
-            <section class="section" aria-labelledby="sign-in-actions">
-              <div class="section-head">
-                <h2 id="sign-in-actions">{info.has_account ? 'Manage sign-in' : 'Get started'}</h2>
-              </div>
+            <>
               {!info.has_account ? (
-                <div class="measure">
-                  <p class="muted">
-                    Sign in to join an existing account, or create a new account. You can also pair from another device
-                    with no sign-in under <a href={href('devices')}>Devices</a>.
-                  </p>
-                  <div class="row" style={{ marginTop: '12px' }}>
-                    <button type="button" class="button primary" disabled={busy} onClick={() => void startLink('join')}>
-                      Sign in
-                    </button>
-                    <button type="button" class="button" disabled={busy} onClick={() => void startLink('attach')}>
-                      Create account
-                    </button>
+                <section class="section" aria-labelledby="sign-in-start">
+                  <div class="section-head">
+                    <h2 id="sign-in-start">Sign in</h2>
                   </div>
-                </div>
-              ) : info.signed_in ? (
-                <div class="measure">
-                  <p class="muted">
-                    This account has a sign-in attached. Detaching revokes the keeper and rotates every stream key;
-                    devices already on your account keep working.
-                  </p>
-                  <div class="row" style={{ marginTop: '12px' }}>
-                    <button
-                      type="button"
-                      class="button danger"
-                      disabled={busy}
-                      onClick={() => setConfirmDetach(true)}
-                    >
-                      Detach sign-in…
-                    </button>
-                    {info.can_attach && (
+                  <div class="measure">
+                    <p class="muted">
+                      Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
+                    </p>
+                    <HowSignInWorks />
+                    <div class="row" style={{ marginTop: '14px' }}>
+                      <button
+                        type="button"
+                        class="button primary"
+                        disabled={busy}
+                        onClick={() => void startSignIn('join', true)}
+                      >
+                        Sign in
+                      </button>
                       <button
                         type="button"
                         class="button quiet"
                         disabled={busy}
-                        onClick={() => void startLink('attach')}
+                        onClick={() => void startSignIn('join', false)}
                       >
-                        Replace sign-in
+                        Use another device to sign in
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : info.signed_in ? (
+                <>
+                  <section class="section" aria-labelledby="passkey-lock">
+                    <div class="section-head">
+                      <h2 id="passkey-lock">Passkey lock</h2>
+                    </div>
+                    <div class="measure">
+                      <p class="muted">Lock with a passkey, so Killjoy can’t read your account.</p>
+                      <div class="row" style={{ marginTop: '12px' }}>
+                        <a
+                          class="button"
+                          href={accountsPageUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Manage passkey lock
+                        </a>
+                      </div>
+                      <HowSignInWorks />
+                    </div>
+                  </section>
+
+                  <section class="section" aria-labelledby="sign-out-new">
+                    <div class="section-head">
+                      <h2 id="sign-out-new">Sign out everywhere new</h2>
+                    </div>
+                    <div class="measure">
+                      <p class="muted">
+                        Devices already in your account keep working, and new devices will need pairing unless you sign
+                        in again.
+                      </p>
+                      <div class="row" style={{ marginTop: '12px' }}>
+                        <button
+                          type="button"
+                          class="button danger"
+                          disabled={busy}
+                          onClick={() => setConfirmSignOut(true)}
+                        >
+                          Stop new devices from signing in…
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                </>
+              ) : info.can_attach ? (
+                <section class="section" aria-labelledby="turn-on-sign-in">
+                  <div class="section-head">
+                    <h2 id="turn-on-sign-in">Sign in</h2>
+                  </div>
+                  <div class="measure">
+                    <p class="muted">
+                      Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
+                    </p>
+                    <HowSignInWorks />
+                    <div class="row" style={{ marginTop: '14px' }}>
+                      <button
+                        type="button"
+                        class="button primary"
+                        disabled={busy}
+                        onClick={() => void startSignIn('attach', true)}
+                      >
+                        Turn on sign-in
+                      </button>
+                      <button
+                        type="button"
+                        class="button quiet"
+                        disabled={busy}
+                        onClick={() => void startSignIn('attach', false)}
+                      >
+                        Use another device to sign in
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              ) : (
+                <section class="section">
+                  <p class="muted measure">{friendlyBlockedReason(info.attach_blocked_reason)}</p>
+                </section>
+              )}
+
+              <section class="section" aria-label="Advanced">
+                <details>
+                  <summary class="small muted">Advanced</summary>
+                  <dl class="kv" style={{ marginTop: '12px' }}>
+                    {s?.account && !s.account.revoked && (
+                      <>
+                        <dt>Account ID</dt>
+                        <dd>
+                          <code>{s.account.account}</code>
+                        </dd>
+                        <dt>Relay</dt>
+                        <dd>
+                          <code>{s.account.relay}</code>
+                        </dd>
+                      </>
+                    )}
+                    {info.accounts_url && (
+                      <>
+                        <dt>Sign-in service</dt>
+                        <dd>
+                          <code>{info.accounts_url}</code>
+                        </dd>
+                      </>
+                    )}
+                  </dl>
+                  <div class="row" style={{ marginTop: '12px' }}>
+                    {info.signed_in && info.can_attach && (
+                      <button
+                        type="button"
+                        class="button quiet"
+                        disabled={busy}
+                        onClick={() => void startSignIn('attach', true)}
+                      >
+                        Switch sign-in account
                       </button>
                     )}
+                    <a class="button quiet" href={href('devices')}>
+                      Pair a device
+                    </a>
                   </div>
-                </div>
-              ) : info.can_attach ? (
-                <div class="measure">
-                  <p class="muted">
-                    Attach a sign-in so new devices and the web app can join without typing a pairing code.
-                  </p>
-                  <div class="row" style={{ marginTop: '12px' }}>
-                    <button
-                      type="button"
-                      class="button primary"
-                      disabled={busy}
-                      onClick={() => void startLink('attach')}
-                    >
-                      Attach sign-in
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <p class="muted measure">
-                  {info.attach_blocked_reason ?? 'This device cannot attach a sign-in right now.'}
-                </p>
-              )}
-            </section>
+                </details>
+              </section>
+            </>
           ) : null}
 
           <Confirm
-            open={confirmDetach}
-            title="Detach sign-in?"
-            confirm="Detach sign-in"
+            open={confirmSignOut}
+            title="Sign out of this account everywhere new?"
+            confirm="Stop new devices from signing in"
             danger
             busy={busy}
             error={error}
-            onConfirm={detach}
-            onClose={() => setConfirmDetach(false)}
+            onConfirm={signOutNewDevices}
+            onClose={() => setConfirmSignOut(false)}
           >
             <p>
-              This revokes the sign-in keeper on the relay and rotates every stream key, so the accounts service’s
-              stored bundle can no longer read new events or admit new devices.
+              Killjoy will no longer be able to add new devices or read new data for this account.
             </p>
             <p>
-              Devices already on your account stay signed in. Future devices will need a pairing code unless you attach
-              a sign-in again.
+              Devices already in your account keep working. Future devices will need pairing unless you turn sign-in
+              back on.
             </p>
           </Confirm>
         </>

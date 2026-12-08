@@ -393,7 +393,7 @@ function initAccountPage(main: HTMLElement): void {
       try {
         showText("account-status", `Renewing access for ${appName}…`);
         const bundle = await loadUserBundle((msg) => showText("account-status", msg));
-        showText("account-status", `Updating grant and stream keys for ${appName}…`);
+        showText("account-status", `Updating access for ${appName}…`);
         await renewWithBundle(bundle, clientId, { name: appName, includeExt: true });
         showText("account-status", `Renewed access for ${appName}. It can now read all of your current devices.`);
       } catch (err) {
@@ -416,7 +416,7 @@ function initAccountPage(main: HTMLElement): void {
         if (bundleMode !== "none") {
           showText("account-status", `Revoking ${appName}…`);
           const bundle = await loadUserBundle((msg) => showText("account-status", msg));
-          showText("account-status", `Revoking ${appName} on the relay…`);
+          showText("account-status", `Removing ${appName}…`);
           await revokeWithBundle(bundle, clientId);
         }
         await apiJson(`/api/connections/${encodeURIComponent(clientId)}`, { method: "DELETE" });
@@ -677,7 +677,7 @@ function initAgentLinkPage(main: HTMLElement): void {
       showText("link-status", "Preparing your account…");
       const bundle = await loadUserBundle((msg) => showText("link-status", msg));
 
-      showText("link-status", `Admitting ${appName || "connection"} on your Killjoy relay…`);
+      showText("link-status", `Adding ${appName || "connection"} to your account…`);
       const admitted = await admitWithBundle(bundle, {
         target: {
           client: clientId,

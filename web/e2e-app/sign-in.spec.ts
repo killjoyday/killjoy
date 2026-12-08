@@ -1,7 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
   fromB64,
-  linkCheckCode,
   linkIdBytes,
   sealLinkAnswer,
 } from '../../sdk/ts/src/protocol.ts';
@@ -30,10 +29,12 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
   const context = await browser.newContext();
   const page = await context.newPage();
 
-  const links = new Map<string, { key: string; name: string; kind: string; purpose: string; box?: string }>();
-  let expectedCheckCode = '';
+  const links = new Map<
+    string,
+    { key: string; name: string; kind: string; purpose: string; return?: string; code?: string; box?: string }
+  >();
 
-  // Intercept all accounts.killjoy.day traffic (API + popup tab) locally.
+  // Intercept all accounts.killjoy.day traffic locally.
   await context.route('https://accounts.killjoy.day/**', async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -53,8 +54,8 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
         name: string;
         kind: string;
         purpose: string;
+        return?: string;
       };
-      expectedCheckCode = linkCheckCode(linkIdBytes(body.id), fromB64(body.key));
       links.set(body.id, { ...body });
       await route.fulfill({
         status: 201,
@@ -63,10 +64,30 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
       });
       return;
     }
+    const pageMatch = url.pathname.match(/^\/link\/([^/]+)$/);
+    if (req.method() === 'GET' && pageMatch) {
+      const id = pageMatch[1]!;
+      const entry = links.get(id);
+      if (entry?.return) {
+        entry.code = 'web-return-one-time-code';
+        entry.box = sealLinkAnswer(fromB64(entry.key), linkIdBytes(id), bundle);
+        const dest = new URL(entry.return);
+        dest.searchParams.set('link', id);
+        dest.searchParams.set('code', entry.code);
+        await route.fulfill({
+          status: 302,
+          headers: { location: dest.toString() },
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, headers: { 'content-type': 'text/plain' }, body: 'fake accounts page' });
+      return;
+    }
     const answerMatch = url.pathname.match(/^\/v1\/links\/([^/]+)\/answer$/);
     if (req.method() === 'GET' && answerMatch) {
       const entry = links.get(answerMatch[1]!);
-      if (!entry?.box) {
+      const code = url.searchParams.get('code');
+      if (!entry?.box || (entry.return && code !== entry.code)) {
         await route.fulfill({
           status: 404,
           headers: { ...cors, 'content-type': 'application/json' },
@@ -87,22 +108,20 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
   try {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
-    await expect(page.getByText(/accounts service holds your sign-in bundle/i)).toBeVisible();
+    await expect(page.getByText(/keeps a copy of your account’s keys with Killjoy/i)).toBeVisible();
 
-    await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Sign in to Killjoy' })).toBeVisible();
-    await expect(page.locator('.pairing-code')).toHaveText(expectedCheckCode);
+    // Same-device sign-in redirects to accounts.killjoy.day with `return` set
+    // and returns with a one-time code, with no check code shown.
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
-    // Simulate the user confirming the check code on the accounts page: seal the bundle.
+    await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 20_000 });
+    expect(new URL(page.url()).searchParams.get('code')).toBeNull();
     const first = [...links.entries()][0];
     expect(first).toBeDefined();
-    const [id, entry] = first!;
+    const [, entry] = first!;
     expect(entry.kind).toBe('app');
     expect(entry.purpose).toBe('join');
-    entry.box = sealLinkAnswer(fromB64(entry.key), linkIdBytes(id), bundle);
-
-    // Web app polls, opens the bundle, registers its app grant, wraps keys, and loads Today.
-    await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 20_000 });
+    expect(entry.return).toBe(`${APP}/`);
     await expect(page.getByText('7m').first()).toBeVisible();
 
     // Devices lists only the real laptop (1 device) and this browser (1 app),

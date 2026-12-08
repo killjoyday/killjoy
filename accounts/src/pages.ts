@@ -183,8 +183,8 @@ export function renderEmailConfirmPage(opts: {
     `
     : `
       <div class="page-head">
-        <h1>Sign-in link expired</h1>
-        <p>This email link has expired or was already used, so request a new sign-in code to continue.</p>
+        <h1>Sign-in expired</h1>
+        <p>This email link has expired or was already used. Request a new sign-in code to continue.</p>
       </div>
       <p><a class="button" href="/">Back to sign in</a></p>
     `;
@@ -545,7 +545,7 @@ function renderAgentLinkPage(opts: {
   } else {
     const passkeyNote =
       opts.bundle!.mode === "passkey"
-        ? " Your passkey-locked recovery bundle stays locked, but this connection’s own keys are held by the connector."
+        ? " Your account stays locked with your passkey, while this connection’s own keys are held by the connector."
         : "";
     const approveText =
       opts.bundle!.mode === "passkey" ? "Unlock with passkey and approve" : "Approve";

@@ -312,35 +312,19 @@ async function main() {
       const appPage = await s.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(s.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Sign in" }).click();
+      await appPage.getByRole("button", { name: "Sign in", exact: true }).click();
 
-      const checkCodeEl = appPage.locator('[data-testid="check-code"]');
-      await checkCodeEl.waitFor({ timeout: 15_000 });
-      const extCheckCode = ((await checkCodeEl.textContent()) ?? "").trim();
-      assert.ok(extCheckCode.length >= 6, `expected check code, got: ${extCheckCode}`);
+      // Same-device "tab" return auto-approves the new account, returns to /link/{id}/done#...,
+      // background completes the link and closes the tab, and first-run lands straight on Today.
+      await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 25_000 });
 
-      // Wait for the extension-opened accounts link tab, verify check code matches, approve
-      const linkPage = await waitForCondition(
-        () => s.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null,
-        "extension to open local accounts link page",
-        15_000
-      );
-      await linkPage.locator("#link-check-code").waitFor({ timeout: 10_000 });
-      const shownCode = ((await linkPage.locator("#link-check-code").textContent()) ?? "").trim();
-      assert.equal(shownCode, extCheckCode, "accounts page check code must match extension check code");
-      await linkPage.click("#link-approve-btn");
-
-      // Extension finishes sign-in -> Go to Today
-      await appPage.bringToFront();
-      await appPage.getByRole("button", { name: "Go to Today" }).waitFor({ timeout: 25_000 });
-      await appPage.getByRole("button", { name: "Go to Today" }).click();
-      await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
-
-      // Account screen shows signed-in account
+      // Account screen shows signed-in status and account id inside Advanced
       await appPage.goto(s.extUrl("app.html#/account"), { waitUntil: "domcontentloaded" });
+      await appPage.getByText("Signed in", { exact: true }).waitFor({ timeout: 10_000 });
+      await appPage.locator("summary", { hasText: "Advanced" }).click();
       await waitForCondition(
         async () => ((await appPage.locator("body").textContent()) ?? "").includes("a_"),
-        "Account screen to display account id",
+        "Account screen Advanced section to display account id",
         10_000
       );
       await capturePage(appPage, "account");
@@ -440,11 +424,11 @@ async function main() {
       });
       activeContext = p.context;
 
-      // 1. First run -> Pair with a device
+      // 1. First run -> Use another device to sign in (pairing)
       const appPage = await p.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(p.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Pair with a device" }).click();
+      await appPage.getByRole("button", { name: "Use another device to sign in" }).click();
       await appPage.getByRole("heading", { name: "Join account" }).waitFor({ timeout: 8_000 });
       await appPage.getByLabel("Relay address").fill(relayUrl);
       await appPage.getByLabel("Device name").fill("Chromium");
@@ -456,7 +440,7 @@ async function main() {
       assert.ok(pairingCode.length >= 6, `expected pairing code, got ${pairingCode}`);
 
       killjoy(killjoydSock, ["pair", "accept", "--yes", pairingCode]);
-      await appPage.getByRole("heading", { name: "Browser linked" }).waitFor({ timeout: 25_000 });
+      await appPage.getByRole("heading", { name: "This browser is signed in" }).waitFor({ timeout: 25_000 });
       await appPage.getByRole("button", { name: "Go to Today" }).click();
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
       console.log("PASS C1: Paired browser with real killjoyd through First Run UI");

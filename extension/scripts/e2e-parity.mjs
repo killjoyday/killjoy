@@ -170,6 +170,7 @@ async function main() {
       const appPage = await b.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(b.extUrl("app.html"), { waitUntil: "domcontentloaded" });
+      await appPage.locator("summary", { hasText: "Advanced" }).click();
       await appPage.getByRole("button", { name: "Create account on a custom relay" }).click();
       await appPage.getByRole("heading", { name: "Create account" }).waitFor({ timeout: 8_000 });
       await capturePage(appPage, "first-run-create");
@@ -201,29 +202,11 @@ async function main() {
       await authenticateEmailAccount(b.context, accountsUrl, "parity-attach@example.com");
       await appPage.bringToFront();
       await appPage.goto(b.extUrl("app.html#/account"), { waitUntil: "domcontentloaded" });
-      await appPage.getByText("Not signed in (account uses pairing only)").waitFor({ timeout: 10_000 });
-      await appPage.getByRole("button", { name: "Attach sign-in" }).click();
+      await appPage.getByText("Signed in on devices only (pairing)").waitFor({ timeout: 10_000 });
+      await appPage.getByRole("button", { name: "Turn on sign-in" }).click();
 
-      const checkCodeEl = appPage.locator(".pairing-code");
-      await checkCodeEl.waitFor({ timeout: 15_000 });
-      const checkCode = ((await checkCodeEl.textContent()) ?? "").trim();
-      assert.ok(checkCode.length >= 6, `expected check code, got: ${checkCode}`);
-
-      let linkPage = b.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null;
-      if (!linkPage) {
-        // Fallback if window.open was blocked: click Open sign-in page
-        await appPage.getByRole("link", { name: "Open sign-in page" }).click();
-        linkPage = await waitForCondition(
-          () => b.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null,
-          "accounts attach link tab",
-          15_000
-        );
-      }
-      await linkPage.locator("#link-check-code").waitFor({ timeout: 10_000 });
-      assert.equal(((await linkPage.locator("#link-check-code").textContent()) ?? "").trim(), checkCode);
-      await linkPage.click("#link-approve-btn");
-
-      await appPage.bringToFront();
+      // Same-device "tab" return auto-approves the new sign-in on /link/{id}, redirects to /done#...,
+      // background completes the link and closes the tab.
       await appPage.getByText("Signed in", { exact: true }).waitFor({ timeout: 25_000 });
       await waitForCondition(async () => {
         const res = await b.api("GET", "/account/status");
@@ -231,12 +214,12 @@ async function main() {
       }, "sign-in to attach with keeper");
       await capturePage(appPage, "account-attached");
 
-      // Now detach sign-in
-      await appPage.getByRole("button", { name: "Detach sign-in…" }).click();
-      const detachDialog = appPage.getByRole("dialog", { name: "Detach sign-in?" });
+      // Now sign out everywhere new
+      await appPage.getByRole("button", { name: "Stop new devices from signing in…" }).click();
+      const detachDialog = appPage.getByRole("dialog", { name: "Sign out of this account everywhere new?" });
       await detachDialog.waitFor({ timeout: 8_000 });
-      await detachDialog.getByRole("button", { name: "Detach sign-in" }).click();
-      await appPage.getByText("Not signed in (account uses pairing only)").waitFor({ timeout: 20_000 });
+      await detachDialog.getByRole("button", { name: "Stop new devices from signing in" }).click();
+      await appPage.getByText("Signed in on devices only (pairing)").waitFor({ timeout: 20_000 });
       const afterDetach = await b.api("GET", "/account/status");
       assert.equal(afterDetach.status, 200);
       assert.equal(afterDetach.body.signed_in, false);
@@ -565,7 +548,7 @@ async function main() {
       const appPage = await p2.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(p2.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Pair with a device" }).click();
+      await appPage.getByRole("button", { name: "Use another device to sign in" }).click();
       await appPage.getByRole("button", { name: "Join as a new person" }).click();
       await appPage.getByRole("heading", { name: "Join as a new person" }).waitFor({ timeout: 8_000 });
       await capturePage(appPage, "first-run-join-person");
@@ -577,7 +560,7 @@ async function main() {
       await appPage.getByRole("heading", { name: "Waiting for admission" }).waitFor({ timeout: 15_000 });
 
       killjoy(killjoydSock, ["person", "admit", invite.code]);
-      await appPage.getByRole("heading", { name: "Browser linked" }).waitFor({ timeout: 25_000 });
+      await appPage.getByRole("heading", { name: "This browser is signed in" }).waitFor({ timeout: 25_000 });
       await appPage.getByRole("button", { name: "Go to Today" }).click();
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
 

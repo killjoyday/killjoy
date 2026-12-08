@@ -193,6 +193,11 @@ export class AccountLink {
     return this.#key.publicKeyB64;
   }
 
+  /** Returns a copy of the link's ephemeral X25519 private key (caller must zeroize). */
+  secretKeyBytes(): Uint8Array {
+    return this.#key.toBytes();
+  }
+
   openAnswer(box: string): LinkAnswer {
     const secret = this.#key.toBytes();
     try {
@@ -227,6 +232,8 @@ export interface CreateLinkRequest {
   name: string;
   kind: LinkClientKind;
   purpose: LinkPurpose;
+  /** Same-device return destination (URL allowlisted by the accounts service, or `"tab"`). */
+  return?: string | undefined;
 }
 
 const BoxResponse = object("BoxResponse", { box: string() });
@@ -264,8 +271,9 @@ export class AccountsClient {
   }
 
   /** `GET /v1/links/{id}/answer` (throws `RelayError` with `not_found` until written). */
-  async getLinkAnswer(id: string): Promise<string> {
-    const data = await this.#send("GET", `/v1/links/${id}/answer`);
+  async getLinkAnswer(id: string, code?: string): Promise<string> {
+    const query = code ? `?code=${encodeURIComponent(code)}` : "";
+    const data = await this.#send("GET", `/v1/links/${id}/answer${query}`);
     return BoxResponse.parse(data, "link answer response").box;
   }
 
