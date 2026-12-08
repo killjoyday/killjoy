@@ -52,5 +52,6 @@ describe("review sample data", () => {
     }
     const youtube = await app.callTool("decide", { app: "com.google.android.youtube" });
     expect(youtube.data.allowed).toBe(true);
-  });
+    // Writing a week of events for two devices takes about 25 seconds.
+  }, 90_000);
 });
