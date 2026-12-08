@@ -385,6 +385,13 @@ for (const size of [16, 32]) png(`extension/src/ui/icon-${size}.png`, svg(toolba
 for (const size of [48, 128]) png(`extension/src/ui/icon-${size}.png`, roundedBig, size);
 text('extension/src/ui/mark.svg', `${svg(mono(SMALL, '#000'), { title: false })}\n`);
 
+// The plugin for AI app directories (plugins/killjoy): the listing logo and
+// the small icon ChatGPT shows in its composer. Full squares, since each
+// directory cuts its own shape. Only the OpenAI package carries them; the
+// Claude listing icon is uploaded in Anthropic's portal (docs/plugins.md).
+png('plugins/killjoy/assets/logo.png', fullBig, 512);
+png('plugins/killjoy/assets/composer-icon.png', svg(tile(SMALL, { corner: 0 })), 128);
+
 if (check) {
   if (stale.length) {
     console.error(`Not what scripts/icons.mjs writes (run it, and commit the result):\n  ${stale.join('\n  ')}`);

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "killjoy": {
+      "type": "streamable-http",
+      "url": "https://mcp.killjoy.day/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "authorizationUrl": "https://mcp.killjoy.day/authorize",
+            "tokenUrl": "https://mcp.killjoy.day/token",
+            "registrationUrl": "https://mcp.killjoy.day/register",
+            "client": { "mode": "dcr" }
+          }
+        }
+      }
+    }
+  }
+}
