@@ -57,6 +57,8 @@ The names replace the old sea colours: `fog` is now `soft`, `tide` is `ink` (and
 
 The site, the store art and first-run screens may use the loud set: sun `#ffd60a`, orange `#ff7a1a`, pink `#ff3d8b`, violet `#6a2cff`, cyan `#19c8ff`, lime `#b6f000`, on night `#17102b` or blotter paper `#f3ead3`. The blotter sheet (a perforated grid of stamps over a rainbow wash) is the brand's one illustration. The loud colours show what is being taken away, so a page should lose them as it goes down.
 
+A click on the home page bursts faces from where it landed, and the bursts follow the same slope. In the opening they are many, large, outlined and in every loud colour, with a mood that follows the opening's own as it sours on the scroll; on night they are fewer, in three colours, and sour as they fall; on paper a handful of night faces go from flat to frowning; and in the grey end a single grey Stamp drops to the bottom of the window and lands. Each section names its burst in `data-burst`. Links and buttons don't burst, and nothing happens when the reader has asked for reduced motion. The apps have no equivalent: a blocked screen must not be something to play with.
+
 ## Type
 
 Bricolage Grotesque throughout, self-hosted. Full width for reading, condensed (width 75 to 88%) for large figures and headings. Forms and receipts on the site may use a typewriter face.
