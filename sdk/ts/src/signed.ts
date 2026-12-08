@@ -28,13 +28,13 @@ import {
 } from "./schema.ts";
 
 /** What an issuer signs a version 2 grant under. */
-export const GRANT_CONTEXT = "mast/grant/v2";
+export const GRANT_CONTEXT = "killjoy/grant/v2";
 /** What an issuer signed a version 1 grant under. */
-export const GRANT_V1_CONTEXT = "mast/grant/v1";
+export const GRANT_V1_CONTEXT = "killjoy/grant/v1";
 /** What a person key signs a grant under. */
-export const PERSON_CONTEXT = "mast/person/v2";
-export const REVOKE_CONTEXT = "mast/revoke/v1";
-export const STREAMKEY_CONTEXT = "mast/streamkey/v1";
+export const PERSON_CONTEXT = "killjoy/person/v2";
+export const REVOKE_CONTEXT = "killjoy/revoke/v1";
+export const STREAMKEY_CONTEXT = "killjoy/streamkey/v1";
 
 /** The protocol version of revocations and stream key records. */
 export const PAYLOAD_VERSION = 1;

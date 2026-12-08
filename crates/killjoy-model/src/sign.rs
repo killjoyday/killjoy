@@ -1,6 +1,6 @@
 use crate::{ClientId, TimeMs};
 
-pub const REQUEST_CONTEXT: &str = "mast/request/v1";
+pub const REQUEST_CONTEXT: &str = "killjoy/request/v1";
 
 /// Something that can sign as one client. The device node holds the key;
 /// transport code only needs this.

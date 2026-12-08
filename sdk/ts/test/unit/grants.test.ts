@@ -29,7 +29,7 @@ import {
 /** Signs JSON as it is, without the checks `signPayload` makes, to test what a reader refuses. */
 function signUnchecked(issuer: Identity, payload: object, person?: Person): string {
   const payloadB64 = b64(utf8(JSON.stringify(payload)));
-  const context = (payload as { v?: number }).v === 1 ? "mast/grant/v1" : "mast/grant/v2";
+  const context = (payload as { v?: number }).v === 1 ? "killjoy/grant/v1" : "killjoy/grant/v2";
   const grant = `${payloadB64}.${issuer.signB64(signedInput(context, payloadB64))}`;
   return person === undefined ? grant : `${grant}.${person.key.signB64(signedInput(PERSON_CONTEXT, payloadB64))}`;
 }
@@ -352,7 +352,7 @@ describe("GrantSet", () => {
     expect(code(() => parse(signUnchecked(account.root, v1, account.owner)))).toBe("malformed");
     // Each version is signed under its own context.
     const v2 = signUnchecked(account.root, payload);
-    const v1Signed = `${v2.split(".")[0]}.${account.root.signB64(signedInput("mast/grant/v1", v2.split(".")[0]!))}`;
+    const v1Signed = `${v2.split(".")[0]}.${account.root.signB64(signedInput("killjoy/grant/v1", v2.split(".")[0]!))}`;
     expect(code(() => account.set.addGrant(v1Signed, 10))).toBe("bad_signature");
   });
 

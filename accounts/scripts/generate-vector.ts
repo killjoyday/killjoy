@@ -66,7 +66,7 @@ const grantPayload = {
   issuer: rootId.client,
 };
 const grantPayloadB64 = b64(utf8(JSON.stringify(grantPayload)));
-const grantSig = rootId.signB64(`mast/grant/v2\n${grantPayloadB64}`);
+const grantSig = rootId.signB64(`killjoy/grant/v2\n${grantPayloadB64}`);
 const keeperGrant = `${grantPayloadB64}.${grantSig}`;
 
 const bundle = {
@@ -89,7 +89,7 @@ const joinPlain = JSON.stringify(bundle);
 const joinBox = b64(
   hpkeSeal(
     deviceKey.publicKey,
-    "mast/account/link/v1",
+    "killjoy/account/link/v1",
     idBytes,
     utf8(joinPlain),
     seed("account link join ikm_e"),
@@ -105,7 +105,7 @@ const attachPlain = JSON.stringify({
 const attachBox = b64(
   hpkeSeal(
     deviceKey.publicKey,
-    "mast/account/link/v1",
+    "killjoy/account/link/v1",
     idBytes,
     utf8(attachPlain),
     seed("account link attach ikm_e"),
@@ -116,7 +116,7 @@ const bundlePlain = JSON.stringify(bundle);
 const bundleBox = b64(
   hpkeSeal(
     pageKey.publicKey,
-    "mast/account/bundle/v1",
+    "killjoy/account/bundle/v1",
     idBytes,
     utf8(bundlePlain),
     seed("account link bundle ikm_e"),
@@ -139,7 +139,7 @@ const admittedPlain = JSON.stringify({
 const admittedBox = b64(
   hpkeSeal(
     deviceKey.publicKey,
-    "mast/account/link/v1",
+    "killjoy/account/link/v1",
     idBytes,
     utf8(admittedPlain),
     seed("account link admitted ikm_e"),

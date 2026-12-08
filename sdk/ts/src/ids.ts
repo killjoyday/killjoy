@@ -39,10 +39,10 @@ export function newExtStreamId(): string {
 
 /**
  * The derived `ext` stream id for an app or agent (`docs/protocol.md`, "Streams"):
- * `s_` + base32(SHA-256("mast/ext/v1\n" + account + "\n" + client)[0..16]).
+ * `s_` + base32(SHA-256("killjoy/ext/v1\n" + account + "\n" + client)[0..16]).
  */
 export function extStreamFor(account: string, client: string): string {
-  return "s_" + base32(sha256(utf8(`mast/ext/v1\n${account}\n${client}`)).subarray(0, 16));
+  return "s_" + base32(sha256(utf8(`killjoy/ext/v1\n${account}\n${client}`)).subarray(0, 16));
 }
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";

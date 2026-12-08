@@ -1,5 +1,5 @@
 // Signup ticket issuance (docs/accounts.md, "A new account"):
-// - Ed25519 over "mast/signup/v1\n" + payload_b64
+// - Ed25519 over "killjoy/signup/v1\n" + payload_b64
 // - payload: { v: 1, sub: "u_...", relay: "https://relay.killjoy.day", exp: ms, jti: "..." }
 // - At most 3 tickets per sign-in per 24 hours, and only when the sign-in has no account yet.
 

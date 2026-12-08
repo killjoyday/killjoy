@@ -12,14 +12,14 @@
       "body_sha256": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
       "headers": {
         "Killjoy-Client": "c_i3nmwrfz52aw3vqhhlrd6bsd7a",
-        "Killjoy-Signature": "Ccl1IWGJydoxSg8L7PLuniJq19E7ZwEHu67TZk3NLqOx7ud-s7Q61XslmlwX0h5ab__b-JDbt60WZ4vT3nUMDQ",
+        "Killjoy-Signature": "9G3OF1pa80aTvvXnQGlvTh-CknqiLomE4X4VRZo0ht6DRFGtzAS30XalnOnl0WhOEPcGEIKI8pwd-RDtBfAhDg",
         "Killjoy-Time": "1796100060000"
       },
       "method": "GET",
       "path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/events?after=41&limit=100",
-      "sig": "Ccl1IWGJydoxSg8L7PLuniJq19E7ZwEHu67TZk3NLqOx7ud-s7Q61XslmlwX0h5ab__b-JDbt60WZ4vT3nUMDQ",
+      "sig": "9G3OF1pa80aTvvXnQGlvTh-CknqiLomE4X4VRZo0ht6DRFGtzAS30XalnOnl0WhOEPcGEIKI8pwd-RDtBfAhDg",
       "signer_key": "mIRbVXV-l56Eft3MYv0eTLwYwgxHIL5GtjFgRCvSBXQ",
-      "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/events?after=41&limit=100\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "signing_input": "killjoy/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/events?after=41&limit=100\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
       "time": 1796100060000
     },
     {
@@ -27,14 +27,14 @@
       "body_sha256": "ZvWA0XESzx0MCEvc2JGq9eN_0lWs579rgBlb8VXALU0",
       "headers": {
         "Killjoy-Client": "c_i3nmwrfz52aw3vqhhlrd6bsd7a",
-        "Killjoy-Signature": "6Fhg-sco4HMYKSQFd15voS1vxsz6vM5BJ8r6uEz3VAchTX3d9UJDN1rPgJXqSQk2q7S8lj1j4jnkETB1cggSAA",
+        "Killjoy-Signature": "aDA2_jLEUpGoejns1w3F92e1vNrm2x1VbbNTETSR3VMVCMiZKRhE_2ABdPF1nCx9Y38CeoA9oqw_M9OBiytbCg",
         "Killjoy-Time": "1796100060000"
       },
       "method": "POST",
       "path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/revocations",
-      "sig": "6Fhg-sco4HMYKSQFd15voS1vxsz6vM5BJ8r6uEz3VAchTX3d9UJDN1rPgJXqSQk2q7S8lj1j4jnkETB1cggSAA",
+      "sig": "aDA2_jLEUpGoejns1w3F92e1vNrm2x1VbbNTETSR3VMVCMiZKRhE_2ABdPF1nCx9Y38CeoA9oqw_M9OBiytbCg",
       "signer_key": "mIRbVXV-l56Eft3MYv0eTLwYwgxHIL5GtjFgRCvSBXQ",
-      "signing_input": "mast/request/v1\nPOST\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/revocations\n1796100060000\nZvWA0XESzx0MCEvc2JGq9eN_0lWs579rgBlb8VXALU0",
+      "signing_input": "killjoy/request/v1\nPOST\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/revocations\n1796100060000\nZvWA0XESzx0MCEvc2JGq9eN_0lWs579rgBlb8VXALU0",
       "time": 1796100060000
     }
   ],
@@ -46,13 +46,13 @@
       "path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?after=5",
       "query": {
         "killjoy_client": "c_i3nmwrfz52aw3vqhhlrd6bsd7a",
-        "killjoy_sig": "zs7vBOMetpJ-I5qJTJvYh0EB3Dw5L7NnhL-hDu35DSqlOS5gwhHNF1T2aWCQvIXV3030xpb0DdQX-lOgyC4YAQ",
+        "killjoy_sig": "V1lY8NU8gIFvTeKb6kR6_7_cfTcP-5SMjlu_dCektkynZnnvIlGt0MeoyHlBaZJwm48-eZDykUIo4DCskxGbDQ",
         "killjoy_time": "1796100060000"
       },
-      "sent_path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?after=5&killjoy_client=c_i3nmwrfz52aw3vqhhlrd6bsd7a&killjoy_time=1796100060000&killjoy_sig=zs7vBOMetpJ-I5qJTJvYh0EB3Dw5L7NnhL-hDu35DSqlOS5gwhHNF1T2aWCQvIXV3030xpb0DdQX-lOgyC4YAQ",
-      "sig": "zs7vBOMetpJ-I5qJTJvYh0EB3Dw5L7NnhL-hDu35DSqlOS5gwhHNF1T2aWCQvIXV3030xpb0DdQX-lOgyC4YAQ",
+      "sent_path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?after=5&killjoy_client=c_i3nmwrfz52aw3vqhhlrd6bsd7a&killjoy_time=1796100060000&killjoy_sig=V1lY8NU8gIFvTeKb6kR6_7_cfTcP-5SMjlu_dCektkynZnnvIlGt0MeoyHlBaZJwm48-eZDykUIo4DCskxGbDQ",
+      "sig": "V1lY8NU8gIFvTeKb6kR6_7_cfTcP-5SMjlu_dCektkynZnnvIlGt0MeoyHlBaZJwm48-eZDykUIo4DCskxGbDQ",
       "signer_key": "mIRbVXV-l56Eft3MYv0eTLwYwgxHIL5GtjFgRCvSBXQ",
-      "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?after=5\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "signing_input": "killjoy/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?after=5\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
       "time": 1796100060000
     },
     {
@@ -62,13 +62,13 @@
       "path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe",
       "query": {
         "killjoy_client": "c_i3nmwrfz52aw3vqhhlrd6bsd7a",
-        "killjoy_sig": "uIB_AftZfuLbDQxFnwR-adxcjI9Su1dZb7zEK_Gqoh-UaZIuiG-FoZE9ZRnx21gcO4oTWME_6BgEPzHaDwLpDg",
+        "killjoy_sig": "N3EokVsjinyeuLaGo153yYh2ToSEQoIioH9-WZhDE69n6b6LewqxgJ94ZH3dNHPscZb1DfqZMSsw2351Iw9QAA",
         "killjoy_time": "1796100060000"
       },
-      "sent_path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?killjoy_client=c_i3nmwrfz52aw3vqhhlrd6bsd7a&killjoy_time=1796100060000&killjoy_sig=uIB_AftZfuLbDQxFnwR-adxcjI9Su1dZb7zEK_Gqoh-UaZIuiG-FoZE9ZRnx21gcO4oTWME_6BgEPzHaDwLpDg",
-      "sig": "uIB_AftZfuLbDQxFnwR-adxcjI9Su1dZb7zEK_Gqoh-UaZIuiG-FoZE9ZRnx21gcO4oTWME_6BgEPzHaDwLpDg",
+      "sent_path_and_query": "/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe?killjoy_client=c_i3nmwrfz52aw3vqhhlrd6bsd7a&killjoy_time=1796100060000&killjoy_sig=N3EokVsjinyeuLaGo153yYh2ToSEQoIioH9-WZhDE69n6b6LewqxgJ94ZH3dNHPscZb1DfqZMSsw2351Iw9QAA",
+      "sig": "N3EokVsjinyeuLaGo153yYh2ToSEQoIioH9-WZhDE69n6b6LewqxgJ94ZH3dNHPscZb1DfqZMSsw2351Iw9QAA",
       "signer_key": "mIRbVXV-l56Eft3MYv0eTLwYwgxHIL5GtjFgRCvSBXQ",
-      "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "signing_input": "killjoy/request/v1\nGET\n/v1/accounts/a_bbdf7kjtp5obso37ezrmmvxug4/subscribe\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
       "time": 1796100060000
     }
   ]

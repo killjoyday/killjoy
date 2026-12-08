@@ -49,19 +49,19 @@ impl PairingSecret {
             .map_err(|_| malformed("pairing code", "expected 16 base32 characters"))
     }
 
-    /// The mailbox id: base32(SHA-256("mast/pairing/v1\n" + secret)[0..10]).
+    /// The mailbox id: base32(SHA-256("killjoy/pairing/v1\n" + secret)[0..10]).
     pub fn id(&self) -> String {
         self.id_in(PAIRING_CONTEXT)
     }
 
     /// The invitation mailbox of "Adding a person":
-    /// base32(SHA-256("mast/invite/v2\n" + secret)[0..10]).
+    /// base32(SHA-256("killjoy/invite/v2\n" + secret)[0..10]).
     pub fn invite_id(&self) -> String {
         self.id_in(INVITE_CONTEXT)
     }
 
     /// The mailbox the inviting root answers with the grant:
-    /// base32(SHA-256("mast/invite/v2/grant\n" + secret)[0..10]).
+    /// base32(SHA-256("killjoy/invite/v2/grant\n" + secret)[0..10]).
     pub fn invite_grant_id(&self) -> String {
         self.id_in(INVITE_GRANT_CONTEXT)
     }

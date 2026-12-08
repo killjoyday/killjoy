@@ -9,7 +9,7 @@ import { ACCOUNT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
 import { type Infer, type Schema, array, integer, object, optional, pattern, string } from "./schema.ts";
 import { ClientKind } from "./signed.ts";
 
-export const PAIRING_CONTEXT = "mast/pairing/v1";
+export const PAIRING_CONTEXT = "killjoy/pairing/v1";
 
 /** A mailbox lives for 10 minutes from its first write. */
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
@@ -90,12 +90,12 @@ export class PairingSecret {
     return this.code().replace(/(.{4})(?=.)/g, "$1-");
   }
 
-  /** The mailbox id: base32(SHA-256("mast/pairing/v1\n" + secret)[0..10]). */
+  /** The mailbox id: base32(SHA-256("killjoy/pairing/v1\n" + secret)[0..10]). */
   id(): string {
     return base32(sha256(concat(utf8(`${PAIRING_CONTEXT}\n`), this.#bytes)).subarray(0, 10));
   }
 
-  /** The box key: HKDF-SHA256(secret, info = "mast/pairing/v1"). */
+  /** The box key: HKDF-SHA256(secret, info = "killjoy/pairing/v1"). */
   key(): Uint8Array {
     return hkdf32(this.#bytes, PAIRING_CONTEXT);
   }

@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(
             signed_str,
             format!(
-                "mast/request/v1\nGET\n/v1/accounts/a_abcdefghijklmnopqrstuvwxyz/subscribe?after=42\n1796500000000\n{}",
+                "killjoy/request/v1\nGET\n/v1/accounts/a_abcdefghijklmnopqrstuvwxyz/subscribe?after=42\n1796500000000\n{}",
                 sha256_b64(b"")
             )
         );

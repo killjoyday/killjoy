@@ -172,7 +172,7 @@ export async function revokeKeeperFromBundle(
     issuer: bundle.keeper.client,
   };
   const payloadB64 = b64(utf8(JSON.stringify(revPayload)));
-  const revSig = await signEd25519Raw(seed, utf8(`mast/revoke/v1\n${payloadB64}`));
+  const revSig = await signEd25519Raw(seed, utf8(`killjoy/revoke/v1\n${payloadB64}`));
   const revocation = `${payloadB64}.${b64(revSig)}`;
 
   const path = `/v1/accounts/${bundle.account}/revocations`;
@@ -181,7 +181,7 @@ export async function revokeKeeperFromBundle(
   const timeStr = String(now);
   const reqSig = await signEd25519Raw(
     seed,
-    utf8(`mast/request/v1\nPOST\n${path}\n${timeStr}\n${sha256B64(bodyBytes)}`),
+    utf8(`killjoy/request/v1\nPOST\n${path}\n${timeStr}\n${sha256B64(bodyBytes)}`),
   );
 
   try {

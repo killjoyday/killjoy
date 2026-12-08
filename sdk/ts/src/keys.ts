@@ -12,8 +12,8 @@ import { b64, base32, fromB64Exact, hkdf32, hmacSha256, randomBytes, sha256, utf
 import { KilljoyError, malformed } from "./errors.ts";
 import { hpkeOpen } from "./hpke.ts";
 
-export const SLOT_CONTEXT = "mast/slot/v1";
-export const STREAM_CONTEXT = "mast/stream/v1";
+export const SLOT_CONTEXT = "killjoy/slot/v1";
+export const STREAM_CONTEXT = "killjoy/stream/v1";
 
 export type StreamClass = "summary" | "rules" | "state" | "detail" | "ext";
 
@@ -197,7 +197,7 @@ export class Identity {
     return this.#enc.open(info, aad, sealed);
   }
 
-  /** `slot_secret = HKDF-SHA256(signing private key seed, info = "mast/slot/v1")`. */
+  /** `slot_secret = HKDF-SHA256(signing private key seed, info = "killjoy/slot/v1")`. */
   slotSecret(): Uint8Array {
     return hkdf32(this.#signSeed, SLOT_CONTEXT);
   }

@@ -163,7 +163,7 @@ describe("pruning", () => {
 
 /** A record clearing `client`'s events in `stream`, signed by the device `issuer`. */
 function signClear(issuer: Identity, account: string, client: string, stream: string, before: number, issuedAt = Date.now()) {
-  return issuer.signValue("mast/prune/v1", { v: 1, account, client, stream, before, issued_at: issuedAt, issuer: issuer.client });
+  return issuer.signValue("killjoy/prune/v1", { v: 1, account, client, stream, before, issued_at: issuedAt, issuer: issuer.client });
 }
 
 /** Announces epoch 1 of a given stream, as the root. */
@@ -324,7 +324,7 @@ describe("the share of apps and agents", () => {
     await expectRefused(signClear(plain.identity, t.account, app.identity.client, app.ext, top), 403, plain.client);
     // An issuer naming itself is malformed: a record for one's own events has none.
     await expectRefused(
-      t.root.signValue("mast/prune/v1", { v: 1, account: t.account, client: t.root.client, stream: rules, before: 1, issued_at: Date.now(), issuer: t.root.client }),
+      t.root.signValue("killjoy/prune/v1", { v: 1, account: t.account, client: t.root.client, stream: rules, before: 1, issued_at: Date.now(), issuer: t.root.client }),
       400,
     );
     expect((await t.client.listGrants(t.account)).body.prunes).toEqual([]);

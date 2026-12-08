@@ -15,32 +15,32 @@
   "slot": {
     "logical_key": "total/2026-12-01",
     "sign_seed": "3VeFsfAGToJOt-4XWPvZo4jSJke5lth_jvAQt5jjFok",
-    "slot": "3COUCvfyGEBzHQg9VmVgJA",
-    "slot_secret": "r0V1_JREmqHc7kJL45lQ1aXiZUffpPTiXEdLxrZFkus"
+    "slot": "dp77b5NFnz77zLr-KRlkuQ",
+    "slot_secret": "zLVJjjnjd8Hna7qIlyEnvaJZ3EFqzMMgfnLD2bR6I-0"
   },
   "streams": [
     {
       "class": "summary",
-      "id": "s_5cl5qiuubwpiso3danl5axsgdq",
-      "input": "mast/stream/v1\nsummary\n",
+      "id": "s_6iw5luvpxcgbu5fbf4ucefjlza",
+      "input": "killjoy/stream/v1\nsummary\n",
       "owner": null
     },
     {
       "class": "rules",
-      "id": "s_lnsdsigguvjrrcui5dcwhrqmsy",
-      "input": "mast/stream/v1\nrules\n",
+      "id": "s_wbu3jelbwphkioosyirc5i5xje",
+      "input": "killjoy/stream/v1\nrules\n",
       "owner": null
     },
     {
       "class": "state",
-      "id": "s_kwir62fcvj2g4w54uimq2ekrma",
-      "input": "mast/stream/v1\nstate\n",
+      "id": "s_ltokiarlhl7jlxvaccln72n6wm",
+      "input": "killjoy/stream/v1\nstate\n",
       "owner": null
     },
     {
       "class": "detail",
-      "id": "s_ri6ycmaxcznwatvrrygtb32obu",
-      "input": "mast/stream/v1\ndetail\nc_cuvycnh3lyeqtm3m6rnf5t54se",
+      "id": "s_icwkvaqg2ubcrqyjgrf6jomqpi",
+      "input": "killjoy/stream/v1\ndetail\nc_cuvycnh3lyeqtm3m6rnf5t54se",
       "owner": "c_cuvycnh3lyeqtm3m6rnf5t54se"
     }
   ]

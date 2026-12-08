@@ -145,7 +145,7 @@ describe("derivation.json", () => {
 
   it("derives slots", () => {
     const { slot } = derivation;
-    expect(b64(hkdf32(fromB64(slot.sign_seed), "mast/slot/v1"))).toBe(slot.slot_secret);
+    expect(b64(hkdf32(fromB64(slot.sign_seed), "killjoy/slot/v1"))).toBe(slot.slot_secret);
     const identity = identityOf(derivation.client);
     expect(b64(identity.slotSecret())).toBe(slot.slot_secret);
     expect(identity.slot(slot.logical_key)).toBe(slot.slot);

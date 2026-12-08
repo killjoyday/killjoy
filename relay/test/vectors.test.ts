@@ -180,7 +180,7 @@ async function checkGrantAccount(vector: GrantAccount): Promise<void> {
   for (const [order, g] of vector.grants.entries()) {
     const parsed = await parseGrant(g.value);
     const v = (g.payload as { v: number }).v;
-    expect(`mast/grant/v${v}\n${g.payload_b64}`, g.label).toBe(g.signing_input);
+    expect(`killjoy/grant/v${v}\n${g.payload_b64}`, g.label).toBe(g.signing_input);
     expect(await parsed.verify(g.signer_key), g.label).toBe(true);
     expect(await parsed.verify(wrongKey), g.label).toBe(false);
     expect(parsed.payload.account, g.label).toBe(vector.account);
@@ -188,7 +188,7 @@ async function checkGrantAccount(vector: GrantAccount): Promise<void> {
     expect(parsed.payload.issuer, g.label).toBe(g.payload.issuer);
     expect(parsed.payload.person_signed, g.label).toBe(g.person_sig !== undefined);
     if (g.person_sig !== undefined) {
-      expect(`mast/person/v2\n${g.payload_b64}`, g.label).toBe(g.person_signing_input);
+      expect(`killjoy/person/v2\n${g.payload_b64}`, g.label).toBe(g.person_signing_input);
       expect(g.value, g.label).toBe(`${g.payload_b64}.${g.sig}.${g.person_sig}`);
     }
     payloadOf.set(g.label, parsed.payload);
@@ -204,7 +204,7 @@ async function checkGrantAccount(vector: GrantAccount): Promise<void> {
   const parsedRevocations: Array<{ client: string; issuer: string; registeredAt: number }> = [];
   for (const r of vector.revocations) {
     const parsed = parseRevocation(r.value);
-    expect(`mast/revoke/v1\n${r.payload_b64}`, r.label).toBe(r.signing_input);
+    expect(`killjoy/revoke/v1\n${r.payload_b64}`, r.label).toBe(r.signing_input);
     expect(await parsed.verify(r.signer_key), r.label).toBe(true);
     expect(await parsed.verify(wrongKey), r.label).toBe(false);
     expect(parsed.payload.account, r.label).toBe(vector.account);
@@ -388,7 +388,7 @@ describe("shared test vectors", () => {
     expect(parsed.payload.stream).toBe(vector.stream);
     expect(parsed.payload.epoch).toBe(vector.epoch);
     expect(parsed.payload.issuer).toBe(vector.issuer.client);
-    expect(`mast/streamkey/v1\n${vector.record.payload_b64}`).toBe(vector.record.signing_input);
+    expect(`killjoy/streamkey/v1\n${vector.record.payload_b64}`).toBe(vector.record.signing_input);
     expect(await parsed.verify(vector.record.signer_key)).toBe(true);
     expect(await parsed.verify(vector.reader.sign_key)).toBe(false);
 
@@ -404,7 +404,7 @@ describe("shared test vectors", () => {
     expect(parsed.payload.account).toBe(vector.account);
     expect(parsed.payload.stream).toBe(vector.stream);
     expect(parsed.payload.client).toBe(vector.client.client);
-    expect(`mast/prune/v1\n${vector.record.payload_b64}`).toBe(vector.record.signing_input);
+    expect(`killjoy/prune/v1\n${vector.record.payload_b64}`).toBe(vector.record.signing_input);
     expect(vector.record.signer_key).toBe(vector.client.sign_key);
     expect(await parsed.verify(vector.record.signer_key)).toBe(true);
     expect(await parsed.verify(vectorFile<RequestFile>("request.json").client.sign_key)).toBe(false);
@@ -414,7 +414,7 @@ describe("shared test vectors", () => {
   it("derives an app's ext stream and verifies a record clearing it", async () => {
     const vector = vectorFile<PruneFile>("prune.json");
     const ext = vector.ext_stream;
-    expect(ext.input).toBe(`mast/ext/v1\n${vector.account}\n${ext.client}`);
+    expect(ext.input).toBe(`killjoy/ext/v1\n${vector.account}\n${ext.client}`);
     expect(await extStreamFor(vector.account, ext.client)).toBe(ext.stream);
     const parsed = parsePrune(vector.clear.value);
     expect(parsed.payload).toMatchObject({ client: ext.client, stream: ext.stream, issuer: vector.client.client });

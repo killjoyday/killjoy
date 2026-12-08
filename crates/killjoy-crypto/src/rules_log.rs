@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::encoding::b64;
 
 /// The context string that starts every step of the hash.
-pub const RULES_LOG_CONTEXT: &str = "mast/rules-log/v1\n";
+pub const RULES_LOG_CONTEXT: &str = "killjoy/rules-log/v1\n";
 
 /// One event as a [`RulesLog`] counts it: its id and the relay's `received`.
 pub type Logged = (EventId, TimeMs);
@@ -91,5 +91,5 @@ mod tests {
         assert_eq!(log.hash, RULES_LOG_VECTOR);
     }
 
-    const RULES_LOG_VECTOR: &str = "_IGWdPZGr1P4lG8PdwCV6NTggch4KqadRf_1ufwWouc";
+    const RULES_LOG_VECTOR: &str = "5bIJt80yfTrjfCDXvfoZesXXLa5FSoBZMSQf9r_3Wrg";
 }

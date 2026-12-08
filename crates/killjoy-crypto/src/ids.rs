@@ -27,13 +27,13 @@ pub fn new_ext_stream_id() -> StreamId {
 }
 
 /// The `ext` stream of an app or agent:
-/// `s_` + base32(SHA-256(`"mast/ext/v1\n" + account + "\n" + client`)[0..16]).
+/// `s_` + base32(SHA-256(`"killjoy/ext/v1\n" + account + "\n" + client`)[0..16]).
 /// Derived from the client, so the relay
 /// can tell the one stream a device may clear once the client is revoked
 /// (`docs/protocol.md`, "Clearing a revoked client's stream") without learning
 /// the class of any other stream.
 pub fn ext_stream_for(account: &AccountId, client: &ClientId) -> StreamId {
-    let input = format!("mast/ext/v1\n{account}\n{client}");
+    let input = format!("killjoy/ext/v1\n{account}\n{client}");
     StreamId::new_unchecked(format!("s_{}", base32(&sha256(input.as_bytes())[..16])))
 }
 

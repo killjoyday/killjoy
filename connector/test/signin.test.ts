@@ -47,7 +47,7 @@ async function admitAgentWithKeeperBundle(
   const keeperRelay = new RelayClient({ baseUrl: bundle.relay, identity: keeper });
   await keeperRelay.syncClock();
 
-  const extStream = `s_${base32(sha256(utf8(`mast/ext/v1\n${bundle.account}\n${link.client}`)).subarray(0, 16))}`;
+  const extStream = `s_${base32(sha256(utf8(`killjoy/ext/v1\n${bundle.account}\n${link.client}`)).subarray(0, 16))}`;
   const streams: Record<string, StreamOp[]> = {
     [secret.streamId("summary")]: ["read"],
     [secret.streamId("rules")]: ["append", "read"],

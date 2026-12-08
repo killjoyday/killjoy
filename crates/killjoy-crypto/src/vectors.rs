@@ -1200,7 +1200,7 @@ fn prune() -> Value {
         "record": record,
         "ext_stream": {
             "client": app.client_id(),
-            "input": format!("mast/ext/v1\n{account}\n{}", app.client_id()),
+            "input": format!("killjoy/ext/v1\n{account}\n{}", app.client_id()),
             "stream": ext,
         },
         "clear": clear,

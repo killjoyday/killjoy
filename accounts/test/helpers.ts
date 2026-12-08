@@ -169,7 +169,7 @@ export function makeSampleBundle(relay = "https://relay.killjoy.day") {
     issuer: root.client,
   };
   const payloadB64 = b64(utf8(JSON.stringify(grantPayload)));
-  const grantSig = root.signB64(`mast/grant/v2\n${payloadB64}`);
+  const grantSig = root.signB64(`killjoy/grant/v2\n${payloadB64}`);
 
   return {
     v: 1 as const,

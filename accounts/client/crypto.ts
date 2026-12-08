@@ -36,9 +36,9 @@ export {
   EncKeyPair,
 };
 
-export const LINK_INFO = "mast/account/link/v1";
-export const BUNDLE_INFO = "mast/account/bundle/v1";
-export const PASSKEY_INFO = "mast/account/passkey/v1";
+export const LINK_INFO = "killjoy/account/link/v1";
+export const BUNDLE_INFO = "killjoy/account/bundle/v1";
+export const PASSKEY_INFO = "killjoy/account/passkey/v1";
 
 /** Seals a join bundle or attach reply to the device's X25519 public key. */
 export function sealLinkAnswer(devicePkB64: string, linkId: string, plaintextJson: string): string {
@@ -58,7 +58,7 @@ export function openAttachedBundle(pageKeys: EncKeyPair, linkId: string, boxB64:
 /**
  * Encrypts a bundle JSON string under a WebAuthn PRF output per docs/accounts.md:
  * `nonce (12 bytes) || ChaCha20-Poly1305 ciphertext`,
- * key = HKDF-SHA256(PRF output, info = "mast/account/passkey/v1"),
+ * key = HKDF-SHA256(PRF output, info = "killjoy/account/passkey/v1"),
  * associated data = UTF-8 sign-in id.
  */
 export function sealPasskeyBox(
@@ -113,14 +113,14 @@ export function buildSignedKeeperRevocation(bundle: BundleShape, now = Date.now(
     issuer: bundle.keeper.client,
   };
   const payloadB64 = b64(utf8(JSON.stringify(payload)));
-  const revSig = ed25519.sign(utf8(`mast/revoke/v1\n${payloadB64}`), seed);
+  const revSig = ed25519.sign(utf8(`killjoy/revoke/v1\n${payloadB64}`), seed);
   const revocation = `${payloadB64}.${b64(revSig)}`;
 
   const path = `/v1/accounts/${bundle.account}/revocations`;
   const bodyBytes = utf8(JSON.stringify({ revocation }));
   const time = String(now);
   const reqSig = ed25519.sign(
-    utf8(`mast/request/v1\nPOST\n${path}\n${time}\n${sha256B64(bodyBytes)}`),
+    utf8(`killjoy/request/v1\nPOST\n${path}\n${time}\n${sha256B64(bodyBytes)}`),
     seed,
   );
 

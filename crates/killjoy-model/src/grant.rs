@@ -5,33 +5,33 @@ use serde::{Deserialize, Serialize};
 use crate::{AccountId, ClientId, ModelError, PersonId, StreamId, TimeMs};
 
 /// What an issuer signs a version 2 grant under.
-pub const GRANT_CONTEXT: &str = "mast/grant/v2";
+pub const GRANT_CONTEXT: &str = "killjoy/grant/v2";
 /// What an issuer signed a version 1 grant under.
-pub const GRANT_V1_CONTEXT: &str = "mast/grant/v1";
+pub const GRANT_V1_CONTEXT: &str = "killjoy/grant/v1";
 /// What a person key signs a grant under.
-pub const PERSON_CONTEXT: &str = "mast/person/v2";
+pub const PERSON_CONTEXT: &str = "killjoy/person/v2";
 /// The grant format this build makes. It reads version 1 too.
 pub const GRANT_VERSION: u32 = 2;
 /// The invitation mailbox of "Adding a person".
-pub const INVITE_CONTEXT: &str = "mast/invite/v2";
+pub const INVITE_CONTEXT: &str = "killjoy/invite/v2";
 /// The mailbox the inviting root answers with the registered grant.
-pub const INVITE_GRANT_CONTEXT: &str = "mast/invite/v2/grant";
-pub const REVOKE_CONTEXT: &str = "mast/revoke/v1";
-pub const STREAMKEY_CONTEXT: &str = "mast/streamkey/v1";
+pub const INVITE_GRANT_CONTEXT: &str = "killjoy/invite/v2/grant";
+pub const REVOKE_CONTEXT: &str = "killjoy/revoke/v1";
+pub const STREAMKEY_CONTEXT: &str = "killjoy/streamkey/v1";
 /// What a device signs a prune record under (`docs/protocol.md`, "Pruning").
-pub const PRUNE_CONTEXT: &str = "mast/prune/v1";
+pub const PRUNE_CONTEXT: &str = "killjoy/prune/v1";
 /// The youngest event, by the relay's `received`, that a prune may delete:
 /// 90 days, as long as devices keep their own history.
 pub const PRUNE_MIN_AGE_MS: i64 = 90 * TimeMs::DAY;
-pub const KEYWRAP_CONTEXT: &str = "mast/keywrap/v1";
-pub const PAIRING_CONTEXT: &str = "mast/pairing/v1";
-pub const SLOT_CONTEXT: &str = "mast/slot/v1";
+pub const KEYWRAP_CONTEXT: &str = "killjoy/keywrap/v1";
+pub const PAIRING_CONTEXT: &str = "killjoy/pairing/v1";
+pub const SLOT_CONTEXT: &str = "killjoy/slot/v1";
 /// HPKE info and check-code context for an account link (`docs/accounts.md`).
-pub const ACCOUNT_LINK_CONTEXT: &str = "mast/account/link/v1";
+pub const ACCOUNT_LINK_CONTEXT: &str = "killjoy/account/link/v1";
 /// HPKE info for sealing an account bundle back to the accounts page.
-pub const ACCOUNT_BUNDLE_CONTEXT: &str = "mast/account/bundle/v1";
+pub const ACCOUNT_BUNDLE_CONTEXT: &str = "killjoy/account/bundle/v1";
 /// Signing context for a signup ticket from the accounts service.
-pub const SIGNUP_TICKET_CONTEXT: &str = "mast/signup/v1";
+pub const SIGNUP_TICKET_CONTEXT: &str = "killjoy/signup/v1";
 /// Bundle format version (`docs/accounts.md`, "Bundle").
 pub const BUNDLE_VERSION: u32 = 1;
 
@@ -271,7 +271,7 @@ pub struct PersonAnswer {
     pub name: String,
     /// base64url JSON of the [`GrantPayload`].
     pub payload: String,
-    /// base64url signature over `"mast/person/v2\n" + payload`.
+    /// base64url signature over `"killjoy/person/v2\n" + payload`.
     pub person_sig: String,
 }
 

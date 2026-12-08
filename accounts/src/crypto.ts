@@ -17,10 +17,10 @@ export const ACCOUNT_ID_RE = /^a_[a-z2-7]{26}$/;
 export const CLIENT_ID_RE = /^c_[a-z2-7]{26}$/;
 export const PERSON_ID_RE = /^p_[a-z2-7]{26}$/;
 
-export const LINK_CHECK_CONTEXT = "mast/account/link/v1";
-export const LINK_BUNDLE_CONTEXT = "mast/account/bundle/v1";
-export const SIGNUP_TICKET_CONTEXT = "mast/signup/v1";
-export const AT_REST_BUNDLE_CONTEXT = "mast/account/at-rest/v1";
+export const LINK_CHECK_CONTEXT = "killjoy/account/link/v1";
+export const LINK_BUNDLE_CONTEXT = "killjoy/account/bundle/v1";
+export const SIGNUP_TICKET_CONTEXT = "killjoy/signup/v1";
+export const AT_REST_BUNDLE_CONTEXT = "killjoy/account/at-rest/v1";
 
 /** Decodes canonical base64url without padding, returning null on invalid input. */
 export function tryFromB64(value: string): Bytes | null {
@@ -77,7 +77,7 @@ export function randomSixDigitCode(): string {
 
 /**
  * Computes the link check code per docs/accounts.md:
- * first 6 characters of base32(SHA-256("mast/account/link/v1\n" + link id bytes + d_pk)),
+ * first 6 characters of base32(SHA-256("killjoy/account/link/v1\n" + link id bytes + d_pk)),
  * shown upper-case as `ABC-DEF`.
  */
 export function computeCheckCode(linkIdBytes: Uint8Array, devicePkBytes: Uint8Array): string {

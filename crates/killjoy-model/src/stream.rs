@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ClientId;
 
-pub const STREAM_CONTEXT: &str = "mast/stream/v1";
+pub const STREAM_CONTEXT: &str = "killjoy/stream/v1";
 
 /// What a stream carries. See "Streams" in `docs/protocol.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

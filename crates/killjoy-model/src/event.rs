@@ -765,7 +765,7 @@ pub struct WantedKey {
 /// `core/attestation` and `core/release` events a device has sent to the `rules` stream and the relay accepted,
 /// and a running hash of their ids and `received` times in the order of
 /// their `seq`: `h0` is 32 zero bytes,
-/// `h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || received(n))`
+/// `h(n) = SHA-256("killjoy/rules-log/v1\n" || h(n-1) || id(n) || "\n" || received(n))`
 /// with `received` in decimal, and `hash` is `b64(h(count))`. A device that
 /// holds fewer of the sender's events, or other ones, treats that sender's
 /// rules as unreadable until it catches up (`docs/protocol.md`, "Rules log").

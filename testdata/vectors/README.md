@@ -28,7 +28,7 @@ One event sealed to a stream key and signed.
 - `stream_key`: `{ secret, public }`, the X25519 key pair of the stream epoch.
 - `slot_key`: the logical key the slot was derived from (see `derivation.json` for the derivation).
 - `plaintext`: the JSON body, exactly the bytes that were encrypted.
-- `aad`: the HPKE associated data; `info` is `mast/event/v1`.
+- `aad`: the HPKE associated data; `info` is `killjoy/event/v1`.
 - `ikm_e`: the HPKE ephemeral input.
 - `body_sha256`: base64url(SHA-256(raw body bytes)), where the raw bytes are `envelope.body` decoded.
 - `signing_input`, `sig`, `signer_key`: the event signature.
@@ -104,16 +104,16 @@ A prune record (`docs/protocol.md`, "Pruning").
 
 - `account`, `stream`: the account, and the `detail` stream of `client`, derived from the account secret of `derivation.json`.
 - `client`: the device that asks (the `device` of `grants.json`), which also signs.
-- `record`: the signed prune record, signed under `mast/prune/v1`.
+- `record`: the signed prune record, signed under `killjoy/prune/v1`.
 
 ### `pairing.json`
 
 The pairing mailbox.
 
 - `secret`: the 10-byte pairing secret. `code` is its 16-character base32 form.
-- `id`: the mailbox id. `key`: the ChaCha20-Poly1305 key, HKDF-SHA256 of the secret with no salt and info `mast/pairing/v1`.
+- `id`: the mailbox id. `key`: the ChaCha20-Poly1305 key, HKDF-SHA256 of the secret with no salt and info `killjoy/pairing/v1`.
 - `request`, `response`: each `{ plaintext, nonce, box }`. The box is the nonce followed by the ciphertext of `plaintext` with no associated data. The response carries the admitting device's cut-off for version 1 grants, `first_v2`.
-- `invite`: the two mailboxes of "Adding a person" under the same secret: `id` and `key` (info `mast/invite/v2`) of the invitation mailbox, `grant_id` and `grant_key` (info `mast/invite/v2/grant`) of the grant mailbox, and the boxes `invite` and `answer` (under `key`) and `admitted` (under `grant_key`), each `{ plaintext, nonce, box }`.
+- `invite`: the two mailboxes of "Adding a person" under the same secret: `id` and `key` (info `killjoy/invite/v2`) of the invitation mailbox, `grant_id` and `grant_key` (info `killjoy/invite/v2/grant`) of the grant mailbox, and the boxes `invite` and `answer` (under `key`) and `admitted` (under `grant_key`), each `{ plaintext, nonce, box }`.
 
 ### `derivation.json`
 
@@ -121,7 +121,7 @@ Values derived without signing.
 
 - `account_secret` and `streams`: each core stream's `class`, `owner`, the HMAC `input` and the resulting `id`.
 - `client`: a client and its derived id.
-- `slot`: the `sign_seed`, `slot_secret` (HKDF-SHA256 of the seed, no salt, info `mast/slot/v1`), a `logical_key` and the resulting `slot`.
+- `slot`: the `sign_seed`, `slot_secret` (HKDF-SHA256 of the seed, no salt, info `killjoy/slot/v1`), a `logical_key` and the resulting `slot`.
 - `event_id`: a ULID from `time` and 10 bytes of `randomness`.
 
 ### `model.json`

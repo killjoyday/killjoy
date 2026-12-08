@@ -6,7 +6,7 @@ import { KilljoyError, malformed } from "./errors.ts";
 import { CLIENT_ID } from "./ids.ts";
 import { type Identity, checkClient, verifySignatureB64 } from "./keys.ts";
 
-export const REQUEST_CONTEXT = "mast/request/v1";
+export const REQUEST_CONTEXT = "killjoy/request/v1";
 
 export const CLIENT_HEADER = "Killjoy-Client";
 export const TIME_HEADER = "Killjoy-Time";

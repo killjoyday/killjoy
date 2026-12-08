@@ -48,7 +48,7 @@ interface EmailCodeRow {
 }
 
 function hashEmailCode(codeId: string, code: string): string {
-  return sha256B64(`mast/email-code/v1\n${codeId}\n${code}`);
+  return sha256B64(`killjoy/email-code/v1\n${codeId}\n${code}`);
 }
 
 /** Refuses another email to an address that has been sent too many. */

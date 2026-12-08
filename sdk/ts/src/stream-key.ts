@@ -7,7 +7,7 @@ import { KilljoyError } from "./errors.ts";
 import { hpkeSeal } from "./hpke.ts";
 import { EncKeyPair, type Identity } from "./keys.ts";
 
-export const KEYWRAP_CONTEXT = "mast/keywrap/v1";
+export const KEYWRAP_CONTEXT = "killjoy/keywrap/v1";
 
 /** HPKE associated data for a wrapped stream private key. */
 export function keywrapAad(stream: string, epoch: number, reader: string): string {

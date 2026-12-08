@@ -230,7 +230,7 @@ impl Identity {
 
     /// The `slot` for a logical key: base64url(HMAC-SHA256(slot_secret,
     /// logical_key)[0..16]), where slot_secret is HKDF-SHA256 of the signing
-    /// seed with info `mast/slot/v1`.
+    /// seed with info `killjoy/slot/v1`.
     pub fn slot(&self, logical_key: &str) -> String {
         let slot_secret = hkdf32(self.signing.as_bytes(), SLOT_CONTEXT);
         b64(&hmac_sha256(slot_secret.as_ref(), logical_key.as_bytes())[..16])
@@ -286,7 +286,7 @@ impl PersonKey {
     }
 
     /// The person signature over a grant: base64url Ed25519 over
-    /// `"mast/person/v2\n" + payload_b64`.
+    /// `"killjoy/person/v2\n" + payload_b64`.
     pub fn sign_grant(&self, payload_b64: &str) -> String {
         use ed25519_dalek::Signer as _;
         b64(&self

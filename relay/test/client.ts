@@ -119,7 +119,7 @@ export interface GrantFields {
 /** A grant for `subject`, issued and signed by `issuer` (the same identity for a root grant). */
 export async function signGrant(issuer: Identity, subject: Identity, fields: GrantFields): Promise<string> {
   const v = fields.v ?? 2;
-  const value = await issuer.signValue(`mast/grant/v${v}`, {
+  const value = await issuer.signValue(`killjoy/grant/v${v}`, {
     v,
     account: fields.account,
     client: subject.client,
@@ -141,7 +141,7 @@ export async function signGrant(issuer: Identity, subject: Identity, fields: Gra
     issuer: issuer.client,
   });
   if (!fields.personSigner) return value;
-  return `${value}.${await fields.personSigner.sign(`mast/person/v2\n${value.split(".")[0]}`)}`;
+  return `${value}.${await fields.personSigner.sign(`killjoy/person/v2\n${value.split(".")[0]}`)}`;
 }
 
 /** A person: a key pair whose public half the person id is derived from. */
@@ -158,7 +158,7 @@ export async function newPerson(): Promise<Person> {
 }
 
 export function signRevocation(issuer: Identity, account: string, client: string, revokedAt = Date.now()): Promise<string> {
-  return issuer.signValue("mast/revoke/v1", { v: 1, account, client, revoked_at: revokedAt, issuer: issuer.client });
+  return issuer.signValue("killjoy/revoke/v1", { v: 1, account, client, revoked_at: revokedAt, issuer: issuer.client });
 }
 
 export function signPrune(
@@ -168,7 +168,7 @@ export function signPrune(
   before: number,
   issuedAt = Date.now(),
 ): Promise<string> {
-  return client.signValue("mast/prune/v1", { v: 1, account, client: client.client, stream, before, issued_at: issuedAt });
+  return client.signValue("killjoy/prune/v1", { v: 1, account, client: client.client, stream, before, issued_at: issuedAt });
 }
 
 export function signStreamKey(
@@ -178,7 +178,7 @@ export function signStreamKey(
   epoch: number,
   encKey = b64(randomBytes(32)),
 ): Promise<string> {
-  return issuer.signValue("mast/streamkey/v1", {
+  return issuer.signValue("killjoy/streamkey/v1", {
     v: 1,
     account,
     stream,
@@ -208,7 +208,7 @@ export async function signEvent(
   const id = e.id ?? ulid();
   const epoch = e.epoch ?? 1;
   const body = e.body ?? randomBytes(48);
-  const input = `mast/event/v1\n${id}\n${e.stream}\n${sender.client}\n${epoch}\n${e.slot ?? ""}\n${await sha256b64(body)}`;
+  const input = `killjoy/event/v1\n${id}\n${e.stream}\n${sender.client}\n${epoch}\n${e.slot ?? ""}\n${await sha256b64(body)}`;
   return {
     id,
     stream: e.stream,
@@ -241,7 +241,7 @@ export class RelayClient {
 
   /** Headers that authenticate one request. */
   async authHeaders(method: string, pathAndQuery: string, body: Uint8Array, time = Date.now()): Promise<Record<string, string>> {
-    const input = `mast/request/v1\n${method}\n${pathAndQuery}\n${time}\n${await sha256b64(body)}`;
+    const input = `killjoy/request/v1\n${method}\n${pathAndQuery}\n${time}\n${await sha256b64(body)}`;
     return {
       "killjoy-client": this.identity.client,
       "killjoy-time": String(time),

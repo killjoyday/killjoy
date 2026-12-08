@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ClientId, EventId, ModelError, StreamId, TimeMs};
 
 /// Domain separator for event signatures and the HPKE `info` for event bodies.
-pub const EVENT_CONTEXT: &str = "mast/event/v1";
+pub const EVENT_CONTEXT: &str = "killjoy/event/v1";
 
 /// The longest slot, in characters.
 pub const MAX_SLOT_LEN: usize = 64;
@@ -203,7 +203,7 @@ mod tests {
         };
         assert_eq!(
             envelope.signing_input("HASH"),
-            "mast/event/v1\n01JEF3K8Q2ZZZZZZZZZZZZZZZZ\ns_abcdefghijklmnopqrstuvwxyz\nc_abcdefghijklmnopqrstuvwxyz\n3\n\nHASH"
+            "killjoy/event/v1\n01JEF3K8Q2ZZZZZZZZZZZZZZZZ\ns_abcdefghijklmnopqrstuvwxyz\nc_abcdefghijklmnopqrstuvwxyz\n3\n\nHASH"
         );
     }
 }

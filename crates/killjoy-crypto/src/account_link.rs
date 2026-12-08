@@ -242,7 +242,7 @@ pub enum LinkAnswer {
 }
 
 /// The check code shown on both the client and the accounts page:
-/// first 6 characters of `base32(SHA-256("mast/account/link/v1\n" + id_bytes + device_pk))`,
+/// first 6 characters of `base32(SHA-256("killjoy/account/link/v1\n" + id_bytes + device_pk))`,
 /// uppercased and formatted as `ABC-DEF`.
 pub fn link_check_code(id: &LinkId, device_pk: &EncPublicKey) -> String {
     let mut input = Vec::with_capacity(ACCOUNT_LINK_CONTEXT.len() + 1 + 16 + 32);
@@ -255,7 +255,7 @@ pub fn link_check_code(id: &LinkId, device_pk: &EncPublicKey) -> String {
     format!("{}-{}", &upper[..3], &upper[3..6])
 }
 
-/// Seals a plaintext answer to `device_pk` under `mast/account/link/v1` with
+/// Seals a plaintext answer to `device_pk` under `killjoy/account/link/v1` with
 /// `aad = id.as_bytes()`, returning base64url `enc || ciphertext`.
 pub fn seal_link_answer(
     device_pk: &EncPublicKey,
@@ -281,7 +281,7 @@ pub(crate) fn seal_link_answer_with(
     Ok(b64(&sealed))
 }
 
-/// Opens an answer box sealed to `device_key` under `mast/account/link/v1`.
+/// Opens an answer box sealed to `device_key` under `killjoy/account/link/v1`.
 pub fn open_link_answer(
     device_key: &EncKeyPair,
     id: &LinkId,
@@ -297,7 +297,7 @@ pub fn open_link_answer(
     Ok(Zeroizing::new(plain))
 }
 
-/// Seals a bundle plaintext to `page_pk` under `mast/account/bundle/v1` with
+/// Seals a bundle plaintext to `page_pk` under `killjoy/account/bundle/v1` with
 /// `aad = id.as_bytes()`, returning base64url `enc || ciphertext`.
 pub fn seal_link_bundle(
     page_pk: &EncPublicKey,
@@ -323,7 +323,7 @@ pub(crate) fn seal_link_bundle_with(
     Ok(b64(&sealed))
 }
 
-/// Opens a bundle box sealed to `page_key` under `mast/account/bundle/v1`.
+/// Opens a bundle box sealed to `page_key` under `killjoy/account/bundle/v1`.
 pub fn open_link_bundle(
     page_key: &EncKeyPair,
     id: &LinkId,

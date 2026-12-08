@@ -111,7 +111,7 @@ describe("accounts", () => {
       issuer: root.client,
     };
     payload.issuer = payload.client;
-    const grant = await root.signValue("mast/grant/v2", payload);
+    const grant = await root.signValue("killjoy/grant/v2", payload);
     const reply = await new RelayClient(BASE, root, fetchRelay).createAccount(account, grant, SIGNUP_TOKEN);
     expect(reply.status).toBe(400);
     expect(reply.body.error.message).toContain("client");
@@ -168,7 +168,7 @@ describe("accounts", () => {
       pkcs8.set(seed, PKCS8_ED25519_PREFIX.length);
       const priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, ["sign"]);
       const payloadB64 = b64(enc.encode(JSON.stringify(payload)));
-      const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", priv, enc.encode(`mast/signup/v1\n${payloadB64}`)));
+      const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", priv, enc.encode(`killjoy/signup/v1\n${payloadB64}`)));
       return `${payloadB64}.${b64(sig)}`;
     }
 
@@ -428,7 +428,7 @@ describe("grants", () => {
     const t = await newAccount();
     await addClient(t, rootOf(t), { v: 1, person_key: null }, 400);
     const subject = await Identity.generate();
-    const named = await t.root.signValue("mast/grant/v2", {
+    const named = await t.root.signValue("killjoy/grant/v2", {
       v: 2, account: t.account, client: subject.client, sign_key: subject.signKey, enc_key: subject.encKey,
       kind: "app", ...t.who, name: "Pixel 9", streams: {}, issue: false, issued_at: Date.now(), expires_at: null,
       issuer: t.root.client,
@@ -603,7 +603,7 @@ describe("revocations", () => {
     const forged = await signRevocation(app.identity, t.account, victim.identity.client);
     const payload = JSON.parse(atob(forged.split(".")[0]!.replace(/-/g, "+").replace(/_/g, "/")));
     payload.issuer = t.root.client;
-    const reissued = await app.identity.signValue("mast/revoke/v1", payload); // claims the root, signed by the app
+    const reissued = await app.identity.signValue("killjoy/revoke/v1", payload); // claims the root, signed by the app
     expect((await app.client.revoke(t.account, reissued)).status).toBe(403);
     expect((await victim.client.getAccount(t.account)).status).toBe(200);
   });

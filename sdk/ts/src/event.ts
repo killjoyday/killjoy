@@ -10,7 +10,7 @@ import { Body } from "./model.ts";
 import { type Infer, U32_MAX, integer, object, optional, pattern, string } from "./schema.ts";
 
 /** Domain separator for event signatures and the HPKE `info` for event bodies. */
-export const EVENT_CONTEXT = "mast/event/v1";
+export const EVENT_CONTEXT = "killjoy/event/v1";
 
 /** The longest slot, in characters. */
 export const MAX_SLOT_LEN = 64;

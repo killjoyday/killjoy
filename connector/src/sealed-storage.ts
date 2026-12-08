@@ -9,7 +9,7 @@
 import type { CacheStorage } from "../../sdk/ts/src/cache.ts";
 import { fromB64Exact, fromUtf8, utf8 } from "../../sdk/ts/src/encoding.ts";
 
-const AAD_PREFIX = "mast/connector/store/v1";
+const AAD_PREFIX = "killjoy/connector/store/v1";
 const NONCE_BYTES = 12;
 
 export function parseStoreKeyBytes(raw: string): Uint8Array<ArrayBuffer> {

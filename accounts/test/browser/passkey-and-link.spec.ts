@@ -32,7 +32,7 @@ function makeBundle() {
     issuer: root.client,
   };
   const payloadB64 = b64(utf8(JSON.stringify(grantPayload)));
-  const grantSig = root.signB64(`mast/grant/v2\n${payloadB64}`);
+  const grantSig = root.signB64(`killjoy/grant/v2\n${payloadB64}`);
 
   return {
     v: 1,
@@ -133,7 +133,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     expect(ans1Res.status()).toBe(200);
     const { box: ans1Box } = (await ans1Res.json()) as { box: string };
     const openedAttach = JSON.parse(
-      fromUtf8(hpkeOpen(device1.toBytes(), "mast/account/link/v1", attachIdBytes, fromB64(ans1Box))),
+      fromUtf8(hpkeOpen(device1.toBytes(), "killjoy/account/link/v1", attachIdBytes, fromB64(ans1Box))),
     ) as { attach: { key: string; signup_ticket?: string } };
     expect(openedAttach.attach.signup_ticket).toBeTruthy();
 
@@ -141,7 +141,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     const sealedBundle = b64(
       hpkeSeal(
         fromB64(openedAttach.attach.key),
-        "mast/account/bundle/v1",
+        "killjoy/account/bundle/v1",
         attachIdBytes,
         utf8(JSON.stringify(bundle)),
       ),
@@ -188,7 +188,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     expect(joinAnsRes.status()).toBe(200);
     const { box: joinBox } = (await joinAnsRes.json()) as { box: string };
     const openedJoin = JSON.parse(
-      fromUtf8(hpkeOpen(device2.toBytes(), "mast/account/link/v1", joinIdBytes, fromB64(joinBox))),
+      fromUtf8(hpkeOpen(device2.toBytes(), "killjoy/account/link/v1", joinIdBytes, fromB64(joinBox))),
     );
     expect(openedJoin).toEqual(bundle);
 

@@ -113,13 +113,13 @@ export async function clientIdFor(signKey: Uint8Array): Promise<string> {
 }
 
 /**
- * The `ext` stream of an app or agent: `s_` + base32(SHA-256("mast/ext/v1\n"
+ * The `ext` stream of an app or agent: `s_` + base32(SHA-256("killjoy/ext/v1\n"
  * + account + "\n" + client)[0..16]). Derived from the client, so the relay
  * can tell the one stream a clearing record may name, without learning the
  * class of any other stream.
  */
 export async function extStreamFor(account: string, client: string): Promise<string> {
-  return "s_" + base32encode((await sha256(utf8.encode(`mast/ext/v1\n${account}\n${client}`))).slice(0, 16));
+  return "s_" + base32encode((await sha256(utf8.encode(`killjoy/ext/v1\n${account}\n${client}`))).slice(0, 16));
 }
 
 /** `p_` + base32(SHA-256(person public key)[0..16]). */
@@ -151,7 +151,7 @@ export function requestSigningInput(
   time: string,
   bodySha256: string,
 ): string {
-  return `mast/request/v1\n${method}\n${pathAndQuery}\n${time}\n${bodySha256}`;
+  return `killjoy/request/v1\n${method}\n${pathAndQuery}\n${time}\n${bodySha256}`;
 }
 
 /**
@@ -313,16 +313,16 @@ export function issuingGrantAt(
 }
 
 export function eventSigningInput(e: Envelope, bodySha256: string): string {
-  return `mast/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
+  return `killjoy/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
 }
 
 export type SignedContext =
-  | "mast/grant/v1"
-  | "mast/grant/v2"
-  | "mast/revoke/v1"
-  | "mast/streamkey/v1"
-  | "mast/prune/v1"
-  | "mast/signup/v1";
+  | "killjoy/grant/v1"
+  | "killjoy/grant/v2"
+  | "killjoy/revoke/v1"
+  | "killjoy/streamkey/v1"
+  | "killjoy/prune/v1"
+  | "killjoy/signup/v1";
 
 /**
  * The youngest event, by the relay's own `received` stamp, a prune may
@@ -492,7 +492,7 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
       throw new HttpError("bad_request", "grant: person is not derived from person_key");
     }
     if (personSig !== null) {
-      if (!(await verifyEd25519(keyBytes, personSig, `mast/person/v2\n${payloadB64}`))) {
+      if (!(await verifyEd25519(keyBytes, personSig, `killjoy/person/v2\n${payloadB64}`))) {
         throw new HttpError("bad_request", "grant: the person signature does not verify");
       }
       payload.person_signed = true;
@@ -509,7 +509,7 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
   ) {
     throw new HttpError("bad_request", "grant: only a device grant with every right may have issue");
   }
-  const context = v === 1 ? "mast/grant/v1" : "mast/grant/v2";
+  const context = v === 1 ? "killjoy/grant/v1" : "killjoy/grant/v2";
   return signed(value as string, context, payloadB64, sig, payload);
 }
 
@@ -524,7 +524,7 @@ export function parseRevocation(value: unknown): Signed<RevocationPayload> {
     revoked_at: uint(o, "revoked_at", what),
     issuer: str(o, "issuer", what, CLIENT_ID),
   };
-  return signed(value as string, "mast/revoke/v1", payloadB64, sig, payload);
+  return signed(value as string, "killjoy/revoke/v1", payloadB64, sig, payload);
 }
 
 export function parsePrune(value: unknown): Signed<PrunePayload> {
@@ -544,7 +544,7 @@ export function parsePrune(value: unknown): Signed<PrunePayload> {
     // A record for one's own events has no issuer, so each has one form.
     if (payload.issuer === payload.client) bad(what, "issuer");
   }
-  return signed(value as string, "mast/prune/v1", payloadB64, sig, payload);
+  return signed(value as string, "killjoy/prune/v1", payloadB64, sig, payload);
 }
 
 export function parseStreamKey(value: unknown): Signed<StreamKeyPayload> {
@@ -560,12 +560,12 @@ export function parseStreamKey(value: unknown): Signed<StreamKeyPayload> {
     issued_at: uint(o, "issued_at", what),
     issuer: str(o, "issuer", what, CLIENT_ID),
   };
-  return signed(value as string, "mast/streamkey/v1", payloadB64, sig, payload);
+  return signed(value as string, "killjoy/streamkey/v1", payloadB64, sig, payload);
 }
 
 /**
  * Parses a signup ticket issued by the accounts service (`docs/accounts.md`,
- * "A new account"): `payload_b64.sig_b64` signed over `"mast/signup/v1\n" + payload_b64`.
+ * "A new account"): `payload_b64.sig_b64` signed over `"killjoy/signup/v1\n" + payload_b64`.
  */
 export function parseSignupTicket(value: unknown): Signed<SignupTicketPayload> {
   const what = "signup_ticket";
@@ -580,7 +580,7 @@ export function parseSignupTicket(value: unknown): Signed<SignupTicketPayload> {
     exp: uint(o, "exp", what),
     jti: str(o, "jti", what, SIGNUP_TICKET_JTI),
   };
-  return signed(value as string, "mast/signup/v1", payloadB64, sig, payload);
+  return signed(value as string, "killjoy/signup/v1", payloadB64, sig, payload);
 }
 
 /**

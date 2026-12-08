@@ -66,14 +66,14 @@ describe("account_link shared test vectors", () => {
         expect(computeCheckCode(idBytes, devicePk)).toBe(vec.link.check_code);
         expect(vec.link.check_code).toMatch(/^[A-Z2-7]{3}-[A-Z2-7]{3}$/);
 
-        // join box: device opens with device_sk, info = mast/account/link/v1, aad = link id bytes
+        // join box: device opens with device_sk, info = killjoy/account/link/v1, aad = link id bytes
         const openedJoin = fromUtf8(
           hpkeOpen(deviceSk, LINK_CHECK_CONTEXT, idBytes, fromB64(vec.link.join_box)),
         );
         expect(openedJoin).toBe(vec.link.join_plain);
         expect(parseBundleV1(JSON.parse(openedJoin)).v).toBe(1);
 
-        // attach box: device opens with device_sk, info = mast/account/link/v1, aad = link id bytes
+        // attach box: device opens with device_sk, info = killjoy/account/link/v1, aad = link id bytes
         const openedAttach = fromUtf8(
           hpkeOpen(deviceSk, LINK_CHECK_CONTEXT, idBytes, fromB64(vec.link.attach_box)),
         );
@@ -103,7 +103,7 @@ describe("account_link shared test vectors", () => {
           expect(admittedObj.admitted?.keepers?.length).toBeGreaterThanOrEqual(1);
         }
 
-        // page keys & bundle box: page opens with page_sk, info = mast/account/bundle/v1, aad = link id bytes
+        // page keys & bundle box: page opens with page_sk, info = killjoy/account/bundle/v1, aad = link id bytes
         const pageSk = fromB64(vec.link.page_sk);
         const pagePk = fromB64(vec.link.page_pk);
         expect(pageSk.byteLength).toBe(32);

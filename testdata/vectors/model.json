@@ -949,23 +949,23 @@
           {
             "class": "summary",
             "name": "summary",
-            "stream": "s_5cl5qiuubwpiso3danl5axsgdq"
+            "stream": "s_6iw5luvpxcgbu5fbf4ucefjlza"
           },
           {
             "class": "rules",
             "name": "rules",
-            "stream": "s_lnsdsigguvjrrcui5dcwhrqmsy"
+            "stream": "s_wbu3jelbwphkioosyirc5i5xje"
           },
           {
             "class": "state",
             "name": "state",
-            "stream": "s_kwir62fcvj2g4w54uimq2ekrma"
+            "stream": "s_ltokiarlhl7jlxvaccln72n6wm"
           },
           {
             "class": "detail",
             "name": "Pixel 9",
             "owner": "c_cuvycnh3lyeqtm3m6rnf5t54se",
-            "stream": "s_ri6ycmaxcznwatvrrygtb32obu"
+            "stream": "s_icwkvaqg2ubcrqyjgrf6jomqpi"
           },
           {
             "class": "ext",
@@ -988,7 +988,7 @@
       "sender": "c_4upi5w226d3bsnexyltmlewfem",
       "seq": 1042,
       "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "slot": "_1IX6Cpmz5v13CzveIGykg",
+      "slot": "iadum4pKkpDjC21x-n7OHg",
       "stream": "s_jgjtcaegk6wcintzyaovbomy3a"
     }
   ],
@@ -1059,14 +1059,14 @@
       },
       "sign_key": "w91r73jzeW-FJrFJJ8C3n0fBJzyqPTjeEtFKePn6z8w",
       "streams": {
-        "s_5cl5qiuubwpiso3danl5axsgdq": [
+        "s_6iw5luvpxcgbu5fbf4ucefjlza": [
           "read"
         ],
         "s_jgjtcaegk6wcintzyaovbomy3a": [
           "append",
           "read"
         ],
-        "s_lnsdsigguvjrrcui5dcwhrqmsy": [
+        "s_wbu3jelbwphkioosyirc5i5xje": [
           "append",
           "read"
         ]

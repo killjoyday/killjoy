@@ -10,9 +10,9 @@ import { type FetchLike, parseRetryAfterMs } from "./relay.ts";
 import { type Infer, array, enumOf, integer, object, optional, pattern, string } from "./schema.ts";
 
 export const DEFAULT_ACCOUNTS_URL = "https://accounts.killjoy.day";
-export const ACCOUNT_LINK_CONTEXT = "mast/account/link/v1";
-export const ACCOUNT_BUNDLE_CONTEXT = "mast/account/bundle/v1";
-export const SIGNUP_TICKET_CONTEXT = "mast/signup/v1";
+export const ACCOUNT_LINK_CONTEXT = "killjoy/account/link/v1";
+export const ACCOUNT_BUNDLE_CONTEXT = "killjoy/account/bundle/v1";
+export const SIGNUP_TICKET_CONTEXT = "killjoy/signup/v1";
 export const BUNDLE_VERSION = 1;
 
 /** An account link lives for 10 minutes from its first write. */
@@ -90,7 +90,7 @@ export function linkIdBytes(id: string): Uint8Array {
 
 /**
  * The check code shown on both the device and the browser page: the first 6
- * characters of `base32(SHA-256("mast/account/link/v1\n" + id_bytes + d_pk))`,
+ * characters of `base32(SHA-256("killjoy/account/link/v1\n" + id_bytes + d_pk))`,
  * upper-cased and formatted `ABC-DEF`.
  */
 export function linkCheckCode(idBytes: Uint8Array, devicePk: Uint8Array): string {

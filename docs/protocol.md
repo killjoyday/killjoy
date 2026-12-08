@@ -46,7 +46,7 @@ HPKE (RFC 9180) is used in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA25
 A stream is an ordered set of events with one key pair per epoch. Core streams have ids derived from the account secret, so devices need no directory and the relay can't tell which stream is which:
 
 ```
-stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class + "\n" + owner)[0..16])
+stream id = "s_" + base32(HMAC-SHA256(account_secret, "killjoy/stream/v1\n" + class + "\n" + owner)[0..16])
 ```
 
 | Class | `owner` | Carries |
@@ -60,7 +60,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 `ext` streams are listed in a `core/directory` event in `state`. A device's own `ext` stream has a random id. An app's or agent's is derived from its client id, so that once the client is revoked the relay can tell the one stream a device may clear (see "Clearing a revoked client's stream"):
 
 ```
-ext stream id = "s_" + base32(SHA-256("mast/ext/v1\n" + account + "\n" + client)[0..16])
+ext stream id = "s_" + base32(SHA-256("killjoy/ext/v1\n" + account + "\n" + client)[0..16])
 ```
 
 The relay learns from this that the stream is that client's own, which it could already tell: the client's grant names it, and only that client writes to it. An app or agent admitted before this keeps the random stream its pairing answer named.
@@ -73,7 +73,7 @@ Each stream epoch has an X25519 key pair. A device announces the public key with
 { "v": 1, "account": "a_…", "stream": "s_…", "epoch": 1, "enc_key": "b64", "issued_at": 0, "issuer": "c_…" }
 ```
 
-carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant with `issue: true`. Clients verify this before encrypting to the key, so the relay can't substitute its own.
+carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"killjoy/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant with `issue: true`. Clients verify this before encrypting to the key, so the relay can't substitute its own.
 
 A record is checked one way for encrypting and another for reading.
 
@@ -92,7 +92,7 @@ The field is left out when the list is empty. A device that holds one of those k
 
 `docs/security.md`, "Stream keys of a revoked device", says why these rules and what a relay can do with them.
 
-The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte X25519 private key in its clamped form (RFC 7748: the low three bits of the first byte cleared, the top bit of the last byte cleared and the bit below it set). Clamping doesn't change the key, but it fixes its bytes, so every implementation wraps the same plaintext; `testdata/vectors/stream_key.json` has an example.
+The private key is wrapped to each reader with HPKE: `info = "killjoy/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte X25519 private key in its clamped form (RFC 7748: the low three bits of the first byte cleared, the top bit of the last byte cleared and the bit below it set). Clamping doesn't change the key, but it fixes its bytes, so every implementation wraps the same plaintext; `testdata/vectors/stream_key.json` has an example.
 
 Rotating a stream key means announcing epoch N+1 and wrapping it to the remaining readers.
 
@@ -112,9 +112,9 @@ Rotating a stream key means announcing epoch N+1 and wrapping it to the remainin
 }
 ```
 
-- **Body.** HPKE seal to the stream's public key for `epoch`. `info = "mast/event/v1"`. `aad = id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot` (empty string when there is no slot). Plaintext is the JSON body `{ "type": "…", "time": ms, "data": { … } }`.
-- **Signature.** Ed25519 by the sender over `"mast/event/v1\n" + id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot + "\n" + b64(SHA-256(raw body bytes))`.
-- **Slot.** Opaque to the relay. For one stream and sender, a new event with the same slot replaces the old one. Senders compute `b64(HMAC-SHA256(slot_secret, logical_key)[0..16])`, where `slot_secret = HKDF-SHA256(signing private key seed, info = "mast/slot/v1")`. A slot is 1 to 64 base64url characters; an empty slot is malformed, because it would sign the same as no slot. Only the core types the spec lists as replaced (`core/total`, `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/snapshot`, `core/directory`, `core/location`) and non-core types may carry a slot. A device refuses any other core event that has one, such as a `core/rule`, since whoever sent it could delete it again by reusing the slot. The relay can't see types, so devices enforce this.
+- **Body.** HPKE seal to the stream's public key for `epoch`. `info = "killjoy/event/v1"`. `aad = id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot` (empty string when there is no slot). Plaintext is the JSON body `{ "type": "…", "time": ms, "data": { … } }`.
+- **Signature.** Ed25519 by the sender over `"killjoy/event/v1\n" + id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot + "\n" + b64(SHA-256(raw body bytes))`.
+- **Slot.** Opaque to the relay. For one stream and sender, a new event with the same slot replaces the old one. Senders compute `b64(HMAC-SHA256(slot_secret, logical_key)[0..16])`, where `slot_secret = HKDF-SHA256(signing private key seed, info = "killjoy/slot/v1")`. A slot is 1 to 64 base64url characters; an empty slot is malformed, because it would sign the same as no slot. Only the core types the spec lists as replaced (`core/total`, `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/snapshot`, `core/directory`, `core/location`) and non-core types may carry a slot. A device refuses any other core event that has one, such as a `core/rule`, since whoever sent it could delete it again by reusing the slot. The relay can't see types, so devices enforce this.
 - **`seq`** is a per-account counter. A replaced event's successor gets a new `seq`.
 - **`received`** is the relay's clock and is the reference for every delay in the rule model.
 - **Clients check the relay's stamps.** `id`, `stream` and `sender` must have their exact forms, or the envelope is refused. In a read or a subscription, `seq` must rise strictly and `received` must not fall from one event to the next, and both must be present. A `received` more than 5 minutes ahead of the client's own clock is refused, in reads and in the answer to an append. A device also remembers the newest `received` it has processed and refuses a later event (higher `seq`) stamped earlier than that. An event that arrives below what it has processed (one the relay held back, fetched by a device catching up on the `rules` stream) must be stamped no earlier than the event it holds just before it in `seq` and no later than the one just after. Without these checks a relay could put a block off by stamping it far ahead, or let an allow skip a block's delay by stamping it in the past.
@@ -182,7 +182,7 @@ A relay could hold back one device's `rules` events from another: a retirement, 
 `count` is how many `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, `core/place`, `core/attestation` and `core/release` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
 
 ```
-h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal received(n))
+h(n) = SHA-256("killjoy/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal received(n))
 ```
 
 A device holds a sender's log when its own copies of that sender's counted events, in `seq` order, number at least `count` and the first `count` of them hash to `hash`. Events it read but refused (for example, a mapping from a client without the capability) count as held. An event it can't decrypt is not held. The log covers `received`, so a relay can't hand over a backdated copy of an event it held back.
@@ -362,7 +362,7 @@ Using a rolling window of `opens_minutes` without `grants_ms` (instead of a 60-s
 
 A grant says what one client may do, and for whom. This is grant version 2. Version 1, which accounts made before it still hold, is described under "Grant version 1" below.
 
-A grant is `payload_b64 + "." + sig_b64`, or `payload_b64 + "." + sig_b64 + "." + person_sig_b64` when it carries a person signature (see "Persons"). `sig` is the issuer's Ed25519 signature over `"mast/grant/v2\n" + payload_b64`.
+A grant is `payload_b64 + "." + sig_b64`, or `payload_b64 + "." + sig_b64 + "." + person_sig_b64` when it carries a person signature (see "Persons"). `sig` is the issuer's Ed25519 signature over `"killjoy/grant/v2\n" + payload_b64`.
 
 ```jsonc
 {
@@ -396,7 +396,7 @@ A grant has no `name`. A version 2 payload that has one is malformed: names are 
   So a client for a person can only be made by a device of that person, or by a root with that person's signature. A root can no longer make a client for another person, and nobody can make one for a person from before version 2 except that person's own devices.
 - "Valid" for an issuer means valid when the relay registered the grant it issued, using the `registered_at` times from `GET /accounts/{a}/grants`. A grant stays valid after its issuer expires or is revoked, as long as the issuer was valid at that moment.
 - `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`, except to check the "every right" condition above; devices enforce it.
-- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device with `issue: true`. A root can only be revoked by a root, so a stolen device can't take the account from its owner. Any other client may be revoked by any device that may issue, of any person: revoking takes nothing back (below), so a person removing another's lost phone loosens nothing. A revoked client is refused at once. A revocation takes effect when the relay registers it and never earlier: what the client sent before that stands, and so do the grants it issued before that. `revoked_at` is the issuer's note of when it decided and decides nothing. If it could reach back, revoking a device with an early `revoked_at` would delete that device's blocks on every other device with no delay. `issued_at` is likewise only a claim, so a stolen key can't backdate grants. A grant registered in the same millisecond as the revocation counts as after it.
+- A **revocation** is `payload_b64 + "." + sig_b64` over `"killjoy/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device with `issue: true`. A root can only be revoked by a root, so a stolen device can't take the account from its owner. Any other client may be revoked by any device that may issue, of any person: revoking takes nothing back (below), so a person removing another's lost phone loosens nothing. A revoked client is refused at once. A revocation takes effect when the relay registers it and never earlier: what the client sent before that stands, and so do the grants it issued before that. `revoked_at` is the issuer's note of when it decided and decides nothing. If it could reach back, revoking a device with an early `revoked_at` would delete that device's blocks on every other device with no delay. `issued_at` is likewise only a claim, so a stolen key can't backdate grants. A grant registered in the same millisecond as the revocation counts as after it.
 
 Precisely, whether a client holds a valid grant at time T is decided from the relay's `registered_at` times (as `GET /accounts/{a}/grants` lists them), because `issued_at` and `revoked_at` are only the issuer's claims. `testdata/vectors/grants.json` has a worked example.
 
@@ -428,7 +428,7 @@ person id = "p_" + base32(SHA-256(person public key)[0..16])
 
 so the id can't be claimed with another key, and a relay that puts another key in a grant changes the id with it.
 
-**What it signs.** The person key signs exactly one thing: a grant for the person's first device, as `"mast/person/v2\n" + payload_b64`, over the same payload bytes the issuer signs. That payload binds the account, the client id and its keys, the person id and key, the kind, the streams and rule rights, `issue`, the issue time, the expiry and the issuer, so the signature can't be used for another client, another account or a wider grant. The context string differs from the issuer's (`"mast/grant/v2"`), so neither signature can pass for the other.
+**What it signs.** The person key signs exactly one thing: a grant for the person's first device, as `"killjoy/person/v2\n" + payload_b64`, over the same payload bytes the issuer signs. That payload binds the account, the client id and its keys, the person id and key, the kind, the streams and rule rights, `issue`, the issue time, the expiry and the issuer, so the signature can't be used for another client, another account or a wider grant. The context string differs from the issuer's (`"killjoy/grant/v2"`), so neither signature can pass for the other.
 
 **Where it lives.** Nowhere, after that. The person key is made in memory on the person's first device, when it creates an account or joins one as a new person, signs that device's grant, and is erased. It is never stored, wrapped or sent. A person's later devices, apps and agents act for them through the same-person rule: each is issued by a device of that person, so its grant is a delegation that leads back, grant by grant, to the one the person key signed. The browser never holds a person key; the web app is an `app` client admitted by a device of its person, as every app and agent is.
 
@@ -445,8 +445,8 @@ Why not keep it, or copy it to every device of the person: a person key that out
 A person's first device joins through an invitation that a root makes, because only a root may issue for another person, and the new person's key must sign the grant before the root can register it. Two pairing mailboxes are used, addressed by one secret `S` (10 random bytes, shown as 16 base32 characters) that the inviting root makes and shows:
 
 ```
-invite id  = base32(SHA-256("mast/invite/v2\n" + S)[0..10]),        key = HKDF-SHA256(S, info = "mast/invite/v2")
-grant id   = base32(SHA-256("mast/invite/v2/grant\n" + S)[0..10]),  key = HKDF-SHA256(S, info = "mast/invite/v2/grant")
+invite id  = base32(SHA-256("killjoy/invite/v2\n" + S)[0..10]),        key = HKDF-SHA256(S, info = "killjoy/invite/v2")
+grant id   = base32(SHA-256("killjoy/invite/v2/grant\n" + S)[0..10]),  key = HKDF-SHA256(S, info = "killjoy/invite/v2/grant")
 ```
 
 Boxes are sealed as in "Pairing mailbox" under each mailbox's key.
@@ -478,7 +478,7 @@ Because a keeper never runs on a device, it never sends a heartbeat, never appen
 
 ### Grant version 1, and accounts made with it
 
-Version 1 grants are as above except: `"v": 1`; signed over `"mast/grant/v1\n" + payload_b64`, with no person signature; a `name` field; no `person_key`; and person ids were random. Their person rule was weaker: a grant had to name its issuer's person unless the issuer's grant was a root grant, so a root could make a client for anyone.
+Version 1 grants are as above except: `"v": 1`; signed over `"killjoy/grant/v1\n" + payload_b64`, with no person signature; a `name` field; no `person_key`; and person ids were random. Their person rule was weaker: a grant had to name its issuer's person unless the issuer's grant was a root grant, so a root could make a client for anyone.
 
 The relay registers only version 2 grants, and creates accounts only with a version 2 root grant. Readers judge version 1 grants by the version 1 rules, and only those registered before the account's first version 2 grant. A version 1 grant registered later is never valid.
 
@@ -515,7 +515,7 @@ Killjoy-Time: <ms>
 Killjoy-Signature: b64(Ed25519 signature)
 ```
 
-over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" + b64(SHA-256(body bytes))`. The relay rejects a time more than 5 minutes from its own. For WebSocket upgrades the same three values may be sent as query parameters `killjoy_client`, `killjoy_time` and `killjoy_sig`, which are excluded from the signed path: the other parameters keep their order and encoding, and the `?` goes too if none remain. Sign `/v1/accounts/a_…/subscribe?after=5`, then send `/v1/accounts/a_…/subscribe?after=5&killjoy_client=…&killjoy_time=…&killjoy_sig=…`.
+over `"killjoy/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" + b64(SHA-256(body bytes))`. The relay rejects a time more than 5 minutes from its own. For WebSocket upgrades the same three values may be sent as query parameters `killjoy_client`, `killjoy_time` and `killjoy_sig`, which are excluded from the signed path: the other parameters keep their order and encoding, and the `?` goes too if none remain. Sign `/v1/accounts/a_…/subscribe?after=5`, then send `/v1/accounts/a_…/subscribe?after=5&killjoy_client=…&killjoy_time=…&killjoy_sig=…`.
 
 ## Relay API
 
@@ -553,7 +553,7 @@ After the upgrade the relay sends `{ "t": "hello", "now": ms, "head": seq }`, th
 A new device has no grant, so pairing goes through a short-lived mailbox addressed by a secret.
 
 1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
-2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
+2. `pairing id = base32(SHA-256("killjoy/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "killjoy/pairing/v1")`.
 3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`, with no associated data. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
 4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant for its own person (the same-person rule in "Grants"), registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret", "ext_stream", "first_v2" }`. `ext_stream` is present only for an app or agent: it is the `ext` stream the device made for the new client's own events, with the id derived from the client (see "Streams"), which the grant lets it append to. A device makes its own `ext` stream, with a random id, when it joins. `first_v2` is the admitting device's cut-off for version 1 grants (below).
 5. The new device polls `GET /pairings/{id}/response`.
@@ -574,7 +574,7 @@ A mailbox lives for 10 minutes from its first write. Each side can be written on
 
 The relay keeps every event that hasn't been replaced through its slot, until a device asks it to delete some. It can't decide for itself what is safe to delete: it can't tell the `rules` stream from the others, and it can't see which rules read how far back. So a device that knows asks, for its own events only.
 
-A **prune record** is `payload_b64 + "." + sig_b64`, where the signature is Ed25519 by `client` over `"mast/prune/v1\n" + payload_b64`:
+A **prune record** is `payload_b64 + "." + sig_b64`, where the signature is Ed25519 by `client` over `"killjoy/prune/v1\n" + payload_b64`:
 
 ```json
 { "v": 1, "account": "a_…", "client": "c_…", "stream": "s_…", "before": 1042, "issued_at": 0 }
@@ -615,7 +615,7 @@ Apps and agents can't prune, and revoking one deletes nothing, so without this w
 { "v": 1, "account": "a_…", "client": "c_<the app>", "stream": "s_<its ext stream>", "before": 9007199254740991, "issued_at": 0, "issuer": "c_<the device>" }
 ```
 
-signed by `issuer` over `"mast/prune/v1\n" + payload_b64`, and posted by `issuer`. The relay registers it only if all of these hold, and otherwise answers `forbidden` (or `bad_request` as for any prune record):
+signed by `issuer` over `"killjoy/prune/v1\n" + payload_b64`, and posted by `issuer`. The relay registers it only if all of these hold, and otherwise answers `forbidden` (or `bad_request` as for any prune record):
 
 - the request is signed by `issuer`, whose grant now is a `device` grant with `issue: true`, and the record's signature verifies under its `sign_key`;
 - `client` has been revoked (a revocation is registered and has taken effect);
