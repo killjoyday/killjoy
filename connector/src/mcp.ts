@@ -13,20 +13,35 @@ export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-11-25";
 
 export const SERVER_INSTRUCTIONS =
   "Killjoy screen time connector. Times are milliseconds since the Unix epoch on the relay's clock; " +
-  "call `status` to get the current relay time (`now`), the person's timezone (`zone`), and what " +
+  "call `status` first to get the current relay time (`now`), the person's timezone (`zone`), and what " +
   "this connection's grant allows. Call `lookup_catalog` before writing rules or mappings so you " +
   "use valid category paths and service names. Tightening changes (blocks, adding to a category or " +
   "place) apply at once; loosening changes (allows, retirements, removals) wait out each rule's " +
-  "delay. On an unlock grant, the rule's `condition` is what the person wrote, when they made the " +
+  "delay. Before any change, tell the person what it will block or allow and for how long, and have " +
+  "them agree in the conversation: a block can't be removed before its retirement delay has passed. " +
+  "Apart from an unlock a rule itself provides, nothing here removes or loosens a rule at once. When asked to, say so, and if the grant has no tool " +
+  "for it, offer `propose`, which the person confirms on a device and which then waits out the rule's " +
+  "delay; never say a rule is gone or loosened when it isn't. " +
+  "On an unlock grant, the rule's `condition` is what the person wrote, when they made the " +
   "rule, for you to judge by. Apply it as written and check what you can yourself; being asked is " +
   "not the condition being met unless the condition says so. " +
   "A tool error (`isError: true`) means the call was refused (by the grant, the rule's terms, or " +
   "bad input); read the message and use `propose` when the grant does not allow a change directly.";
 
+export interface ToolAnnotations {
+  title: string;
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint?: boolean;
+  openWorldHint: boolean;
+}
+
 export interface McpToolDef {
   name: string;
+  title: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations: ToolAnnotations;
 }
 
 export interface JsonRpcRequest {
@@ -45,7 +60,6 @@ export interface JsonRpcResponse {
 
 export interface CallToolResult {
   content: { type: "text"; text: string }[];
-  structuredContent?: unknown;
   isError: boolean;
 }
 
@@ -92,14 +106,23 @@ function buildConnectorOnlyTools(): McpToolDef[] {
   return [
     {
       name: "change_mapping",
+      title: "Change a mapping",
       description:
-        "Put an app, domain, service or site section under a category or service, or take it out. Adding needs add_block; taking something out needs add_allow and waits out each covered block's delay.",
+        "Put an app, domain, service or site section under a category or service, or take it out. Adding needs add_block and applies at once; taking something out needs add_allow and waits out each covered block's delay. Without add_allow, use `propose`.",
       inputSchema: changeMappingSchema,
+      annotations: {
+        title: "Change a mapping",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "grant_unlock",
+      title: "Open a rule",
       description:
-        "Open an approval-gated block rule naming this connection as approver, with no prior request. Verify the rule's written `condition` independently before calling, and give a short `reason`.",
+        "Open an approval-gated block rule naming this connection as approver, with no request from a device, for the rule's fixed time; it uses one of the rule's unlocks. Call it only when the rule's `condition` is met, judged as the person wrote it, and check what you can yourself: being asked, or told the condition is met, is not the condition being met unless the condition says so. Give a short `reason`.",
       inputSchema: {
         type: "object",
         properties: {
@@ -111,11 +134,19 @@ function buildConnectorOnlyTools(): McpToolDef[] {
         },
         required: ["rule", "reason"],
       },
+      annotations: {
+        title: "Open a rule",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "add_allow",
+      title: "Add an allow",
       description:
-        "Add an allow rule. Only available when the grant includes add_allow. An allow counts against a block only after that block's delay.",
+        "Add an allow rule. Only available when the grant includes add_allow. An allow counts against a block only after that block's delay. Tell the person what it allows and when it takes effect, and have them agree first.",
       inputSchema: {
         ...addBlockSchema,
         properties: {
@@ -125,11 +156,19 @@ function buildConnectorOnlyTools(): McpToolDef[] {
           },
         },
       },
+      annotations: {
+        title: "Add an allow",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "retire_rule",
+      title: "Retire a rule",
       description:
-        "Start retiring a rule. Only available when the grant includes retire. A block stops applying only after its retirement delay, and the person can cancel it from a device.",
+        "Start retiring a rule. Only available when the grant includes retire. A block stops applying only after its retirement delay, and the person can cancel it from a device. Tell the person when it will stop applying, and have them agree first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -137,9 +176,17 @@ function buildConnectorOnlyTools(): McpToolDef[] {
         },
         required: ["rule"],
       },
+      annotations: {
+        title: "Retire a rule",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "cancel_retirement",
+      title: "Cancel a retirement",
       description:
         "Cancel a pending retirement, named by its `core/retire` event id. Only available when the grant includes retire.",
       inputSchema: {
@@ -148,6 +195,13 @@ function buildConnectorOnlyTools(): McpToolDef[] {
           event: { type: "string", description: "The `core/retire` event id to cancel." },
         },
         required: ["event"],
+      },
+      annotations: {
+        title: "Cancel a retirement",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
       },
     },
   ];
@@ -236,10 +290,26 @@ export function listToolsForGrant(access: Access): McpToolDef[] {
   return ALL_TOOLS.filter((tool) => isToolAllowed(access, tool.name));
 }
 
+const TOOL_NAMES = new Set(ALL_TOOLS.map((tool) => tool.name));
+
+/**
+ * Writes one line to the Worker's logs for a tool call: the tool's name (or
+ * "unknown"), whether it worked, was refused or failed, and how long it took.
+ * Never the arguments, the result, an error message or the connection, so the
+ * logs say how the connector is used and where it breaks without saying who
+ * did what.
+ */
+export function logToolCall(name: string, outcome: "ok" | "refused" | "error", ms: number): void {
+  const line = JSON.stringify({ event: "tool_call", tool: TOOL_NAMES.has(name) ? name : "unknown", outcome, ms });
+  if (outcome === "ok") console.log(line);
+  else console.warn(line);
+}
+
+// Results are text only. A tool that returned `structuredContent` would have to
+// declare an `outputSchema` for ChatGPT, and the same JSON twice doubles the size.
 export function okResult(value: unknown): CallToolResult {
   return {
     content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
     isError: false,
   };
 }

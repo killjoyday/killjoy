@@ -27,7 +27,7 @@ What limits it:
 - the grant, which a person chooses and can narrow;
 - removal from any device or from the account page, after which devices rotate the keys;
 - storage: the identity, the account details and the cached events are sealed with AES-256-GCM under `STORE_KEY`, a Worker secret, with the connection id as associated data, so a copy of the Durable Object storage alone opens nothing;
-- no content in logs: no event bodies, rule text, tool arguments or tool results are logged.
+- no content in logs: no event bodies, rule text, tool arguments, tool results or error messages are logged. Each tool call writes one line, `{"event":"tool_call","tool":…,"outcome":"ok"|"refused"|"error","ms":…}`, with no connection or account id, so Workers Logs show how often each tool is used and where calls fail.
 
 ## Connecting
 
@@ -86,6 +86,8 @@ The names, descriptions and argument schemas of the tools `killjoy mcp` has are 
 
 Which tools a connection lists depends on its grant, so the list is honest about what will work.
 
+Each tool also carries a `title` and the hints AI apps use to decide what to confirm with the person (`readOnlyHint`, `destructiveHint`, `openWorldHint`, and `idempotentHint` on tools that write), set beside its definition: the shared tools' in `crates/killjoy-cli/src/mcp.rs`, the connector's own in `connector/src/mcp.ts`. Results are one text block of JSON, with no `structuredContent`. `docs/plugins.md` says how the hints are chosen and what the AI app directories require of the server.
+
 | Tool | What | Needs |
 |---|---|---|
 | `status` | The time on the relay's clock, the person, this connection's access in words, which devices it can't read, and any dispute with the relay's listing | joined |
@@ -102,7 +104,7 @@ Which tools a connection lists depends on its grant, so the list is honest about
 | `grant_unlock` | Open a rule that names this connection, with no request, giving a reason | `rules` |
 | `add_allow`, `retire_rule`, `cancel_retirement` | Only with "Let it loosen rules itself" | `rules.add_allow` / `retire` |
 
-The server's `instructions` tell the agent what it needs to act well: times are the relay's clock in Unix ms and the person's zone is in `status`; tightening applies at once and loosening waits; a written condition on an unlock grant is the person's instruction to it and is applied as written; and what a refused call means.
+The server's `instructions` tell the agent what it needs to act well: times are the relay's clock in Unix ms and the person's zone is in `status`; tightening applies at once and loosening waits; a change is described to the person and agreed before it is made, and a rule is never said to be gone or loosened when it isn't; a written condition on an unlock grant is the person's instruction to it and is applied as written; and what a refused call means. They and the tool descriptions carry these rules on their own, without the plugin's skill, because the directories review the connector on its own.
 
 Reads come from the events devices have synced, with the limits `docs/web-app.md` lists for the web app (no interval a device is still recording, no device-local state).
 

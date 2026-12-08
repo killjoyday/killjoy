@@ -3,6 +3,7 @@
 // - 10-minute expiry, 5 tries max, constant-time hash comparison
 // - No user enumeration: identical response whether or not the address exists
 // - Changing email requires proving the new address before dropping the old one
+// - The review address (REVIEW_EMAIL) takes the fixed code REVIEW_CODE and is sent nothing
 
 import {
   randomId,
@@ -131,7 +132,10 @@ export async function startEmailSignIn(
 
   const nextUrl = sanitizeNextUrl(rawNext, "/account");
   const id = randomId("ec_");
-  const code = randomSixDigitCode();
+  // The review address gets the fixed review code and no email. Everything
+  // else, from the limits above to the five tries, is the same as for anyone.
+  const review = config.review?.email === email;
+  const code = review ? config.review!.code : randomSixDigitCode();
   const linkToken = randomToken(32);
 
   await env.DB.prepare(
@@ -151,6 +155,7 @@ export async function startEmailSignIn(
       hashEmailBrowser(browserToken),
     )
     .run();
+  if (review) return;
 
   const linkUrl = `${origin}/auth/email?token=${encodeURIComponent(linkToken)}`;
   const msg = renderCodeEmail({ purpose: "sign_in", code, linkUrl });

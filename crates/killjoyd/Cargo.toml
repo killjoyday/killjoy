@@ -6,6 +6,7 @@ edition.workspace = true
 # File::try_lock, for the one-instance-per-data-directory lock.
 rust-version = "1.89"
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "killjoyd"

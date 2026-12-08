@@ -15,6 +15,13 @@ import {
 const WRONG_STORE_KEY = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE";
 
 describe("connector OAuth, pairing flow, sealed storage, and revocation", () => {
+  it("serves OpenAI's domain verification token as plain text", async () => {
+    const res = await SELF.fetch(`${CONNECTOR_ORIGIN}/.well-known/openai-apps-challenge`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await res.text()).toBe("test-challenge-token");
+  });
+
   it("serves landing page and OAuth discovery metadata", async () => {
     const home = await SELF.fetch(`${CONNECTOR_ORIGIN}/`);
     expect(home.status).toBe(200);

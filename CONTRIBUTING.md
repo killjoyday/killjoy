@@ -2,7 +2,7 @@
 
 Killjoy is a cross-device screen time system built around commitments you make ahead of time. Read [`docs/spec.md`](docs/spec.md) for what it does and why, [`docs/protocol.md`](docs/protocol.md) for the wire format, and [`docs/architecture.md`](docs/architecture.md) for how the codebase is laid out.
 
-> **Licence status:** Killjoy has not chosen a licence yet, and no `LICENSE` file is committed. Everything is currently unpublished (`publish = false`). Until a licence is chosen, do not assume external redistribution rights, and do not add dependencies with licences that would constrain Killjoy's choice (see `deny.toml`).
+> **Licence:** Killjoy is released under the MIT licence ([`LICENSE`](LICENSE)). Contributions are accepted under the same licence. Don't add dependencies whose licences `deny.toml` doesn't allow.
 
 ## Quick start with `just`
 

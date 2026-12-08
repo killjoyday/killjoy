@@ -13,10 +13,11 @@
 | `src/core.ts` | Static `killjoy-web` WebAssembly core loader (`initSync` from the statically imported `.wasm` module). |
 | `src/mcp.ts` | MCP `initialize` (`instructions`), grant-filtered tool list (built from `../testdata/mcp-tools.json` plus connector-only tools), and tool handlers. |
 | `src/accounts-binding.ts` | TypeScript contract for the `ACCOUNTS` service binding (`createAgentLink`). |
-| `src/limits.ts` | Per-address (`/register`, `/authorize`, `/token`, `/revoke`) and per-connection (`/mcp`) Workers rate limiting. |
+| `src/limits.ts` | Workers rate limiting: per address on `/register` and `/authorize`, per grant on `/token` and `/revoke` (falling back to the client, then the address), per connection on `/mcp`. |
 | `src/pages.ts`, `src/http.ts` | Plain server-rendered `/`, `/authorize`, and pairing pages, security headers, and browser-binding cookie helpers. |
 | `scripts/sync-core.mjs` | Copies `../web/src/core/generated/` into `src/core/generated/` (git-ignored). |
-| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
+| `scripts/review-data.ts`, `scripts/review-seed.ts` | The app directories' reviewers' sample account, and the command that writes it to the review sign-in (`docs/plugins.md`, "Reviewer account"). |
+| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`, `plugin.test.ts` for `plugins/killjoy`, and `review-data.test.ts` for the reviewers' sample account) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
 
 ## WebAssembly core and shared tool definitions
 
@@ -70,5 +71,7 @@ pnpm exec wrangler dev --env test
 2. Ensure `killjoy-accounts` is deployed so the `ACCOUNTS` service binding resolves.
 3. Set the required Worker secret:
    - `STORE_KEY`: 32 random bytes, base64url without padding (losing it makes existing connections unreadable and they must be reconnected).
+
+   And, when OpenAI's plugin portal asks to verify the domain, the optional secret `OPENAI_APPS_CHALLENGE`: the token it shows, served as plain text at `/.well-known/openai-apps-challenge` (see `docs/plugins.md`). Setting it needs no deploy.
 4. Build the WebAssembly core (`bash ../scripts/web-build-core.sh`) and sync it (`pnpm sync:core`).
 5. Deploy: `pnpm deploy` (binds custom domain `mcp.killjoy.day`).

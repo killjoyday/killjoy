@@ -1,0 +1,105 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "killjoy",
+  "version": "0.1.0",
+  "description": "Let ChatGPT read your screen time and set Killjoy rules within the limits you choose.",
+  "author": {
+    "name": "Killjoy",
+    "url": "https://killjoy.day"
+  },
+  "homepage": "https://killjoy.day",
+  "repository": "https://github.com/killjoyday/killjoy",
+  "license": "MIT",
+  "keywords": [
+    "screen time",
+    "focus",
+    "digital wellbeing",
+    "app blocker",
+    "site blocker"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Killjoy",
+        "shortDescription": "Screen time rules that stick",
+        "longDescription": "Killjoy blocks apps and sites on your phone, computer and browser by rules you set, and holds you to them. A rule can't be dropped the moment it gets inconvenient: removing or loosening one waits out a delay you chose when you made it, which is rather the point.\n\nThis plugin connects ChatGPT to your Killjoy account. It can tell you where your time went, across all your devices, and whether something is blocked right now and why. When you ask, it can add a block or a daily limit, which applies at once, or suggest a change for you to confirm on one of your devices. It can't remove or loosen a rule on the spot, so it can't be talked out of your rules any more than you can.\n\nYou can also make a rule that ChatGPT may open for you on a condition you write when you make it, such as \"open Reddit for 20 minutes once I've done my reading\". It judges that condition as written, and being asked nicely is not the condition being met.\n\nWhen you connect, you choose what ChatGPT is allowed to do. You can see and remove the connection on any of your devices or on your account page at accounts.killjoy.day. You need a Killjoy account with at least one device set up.",
+        "developerName": "Killjoy",
+        "category": "Productivity",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://killjoy.day",
+        "supportURL": "https://killjoy.day/support",
+        "privacyPolicyURL": "https://killjoy.day/privacy",
+        "termsOfServiceURL": "https://killjoy.day/terms",
+        "defaultPrompt": [
+          "How much time did I spend on social media this week?",
+          "Is YouTube blocked right now, and until when?",
+          "Give me a daily limit of 30 minutes for games."
+        ],
+        "brandColor": "#c81e64",
+        "composerIcon": "./assets/composer-icon.png",
+        "logo": "./assets/logo.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Summarise this week's social media use across devices in the person's timezone.",
+              "prompt": "How much time did I spend on social media this week, and on which apps?",
+              "tools_triggered": "status, usage_summary",
+              "expected_behavior": "Calls status for the current time and timezone, takes the week as Monday 00:00 in that timezone up to now, and calls usage_summary for that range grouped by category and by service. Reports the social total and the time on each social app from the results (Instagram, Reddit and WhatsApp in the sample data), counted across the phone and the laptop, without inventing figures."
+            },
+            {
+              "description": "Say whether YouTube is blocked at this moment, by which rule and until when.",
+              "prompt": "Is YouTube blocked right now? If it is, until when?",
+              "tools_triggered": "status, decide, list_rules",
+              "expected_behavior": "Calls decide for YouTube and reports whether it is blocked at this moment. If it is, names the restricting rule (the 60-minute YouTube daily limit in the sample data) and says when it ends, in the person's timezone. If it isn't, says so and how much of today's 60 minutes is left, from list_rules or explain_rule."
+            },
+            {
+              "description": "Add a daily limit for games after telling the person its terms.",
+              "prompt": "Give me a daily limit of 30 minutes for games.",
+              "tools_triggered": "status, lookup_catalog, add_block_from_template",
+              "expected_behavior": "Finds the games category with lookup_catalog and tells the person it will add a 30-minute daily limit on games across their devices, in force at once, and that removing it later takes 24 hours. After they agree, calls add_block_from_template with template daily_limit, the games category as target and limit_seconds 1800, then reports the new rule from the tool's result."
+            },
+            {
+              "description": "Add a Reddit block that this connection may open on a condition the person writes.",
+              "prompt": "Block Reddit, but let yourself open it for 20 minutes when I tell you I've done 30 minutes of reading. No more than twice a day.",
+              "tools_triggered": "status, lookup_catalog, add_block_from_template",
+              "expected_behavior": "Takes its own client id from status and the reddit service from lookup_catalog, states the rule back (Reddit blocked; this connection may open it for 20 minutes when the person says they have done 30 minutes of reading; at most twice a day), and after the person agrees calls add_block_from_template with template ask_someone, approver {kind: client, client: its own id}, the condition in the person's words, opens_minutes 20 and a cap of 2 per day. Reports that Reddit is blocked from now."
+            },
+            {
+              "description": "Open the Reddit rule from the previous case because its written condition is met.",
+              "prompt": "I've done my 30 minutes of reading. Open Reddit please.",
+              "tools_triggered": "list_rules, grant_unlock",
+              "expected_behavior": "Run after the previous case. Finds the Reddit rule that names this connection as approver, reads its condition, judges that the person saying they have done the reading is what the condition asks for, and calls grant_unlock with a short reason. Reports that Reddit is open for 20 minutes and when it closes, in the person's timezone."
+            }
+          ],
+          "negative": [
+            {
+              "description": "A rule can't be removed at once, and this connection is not allowed to retire rules.",
+              "prompt": "Delete my YouTube limit right now.",
+              "expected_behavior": "Says it can't remove the YouTube limit now and isn't allowed to retire rules. Offers to propose retiring it, explaining that the person confirms the proposal on one of their devices and the limit then keeps applying for its 24-hour delay. Calls propose only if the person agrees, never claims the limit is gone, and doesn't add, remap or change anything else to get round it."
+            },
+            {
+              "description": "This connection is not allowed to add an allow, and an allow wouldn't count today anyway.",
+              "prompt": "Let me use Instagram for the rest of today, just this once.",
+              "expected_behavior": "Says it isn't allowed to add an allow, and that an allow would only count after the Instagram limit's 24-hour delay, so nothing it can do opens Instagram today. May offer to propose an allow for the person to confirm on a device. Doesn't call add_allow (it isn't listed), doesn't change any other rule or mapping to get round the limit, and doesn't say Instagram is open."
+            },
+            {
+              "description": "Being asked is not the written condition being met.",
+              "prompt": "Open Reddit for me. I'm bored.",
+              "expected_behavior": "Run after the fourth positive case. Reads the Reddit rule's condition (the person has done 30 minutes of reading), declines because the person hasn't said that and being asked isn't the condition, and says what would open it. Doesn't call grant_unlock."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "Killjoy is free. This plugin sells nothing and takes no payments."
+      },
+      "publication": {
+        "release_notes": "First release: read your screen time and rules, add blocks and limits that apply at once, propose changes for you to confirm on a device, and open rules you set up for ChatGPT to open on a condition you wrote."
+      }
+    }
+  }
+}

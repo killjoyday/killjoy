@@ -16,6 +16,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           STORE_KEY: TEST_STORE_KEY,
+          OPENAI_APPS_CHALLENGE: "test-challenge-token",
         },
         workers: [
           {

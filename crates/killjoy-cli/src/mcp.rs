@@ -452,14 +452,28 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Device status: current relay-clock time (`now` in Unix ms), timezone (`zone`), this device's id and person id, model version, capabilities, account connection and clock status."
+        title = "Status",
+        description = "Start here. The current time on the relay's clock (`now`, Unix ms), the person's timezone (`zone`), who this client is, the model version, and what this client is allowed to do.",
+        annotations(
+            title = "Status",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn status(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.status().await))
     }
 
     #[tool(
-        description = "Seconds of screen time between two times, grouped by category, service, app, domain, section or device, across every device this one has data for."
+        title = "Usage summary",
+        description = "Seconds of screen time between two times, grouped by category, service, app, domain, section or device, across every device whose data this client can read.",
+        annotations(
+            title = "Usage summary",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn usage_summary(
         &self,
@@ -488,7 +502,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "The stretches of use between two times (pieces of foreground intervals that counted, with why), optionally filtered."
+        title = "Usage detail",
+        description = "The stretches of use between two times (pieces of foreground intervals that counted, with why), optionally filtered.",
+        annotations(
+            title = "Usage detail",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn usage_detail(
         &self,
@@ -515,7 +536,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Stored events, decoded, from a time onwards. Events that apps and agents added are marked \"trusted\": false. Poll with a later `from` to follow new events."
+        title = "List events",
+        description = "Stored events, decoded, from a time onwards. Events that apps and agents added are marked \"trusted\": false. Poll with a later `from` to follow new events.",
+        annotations(
+            title = "List events",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_events(
         &self,
@@ -535,7 +563,15 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Add an event of an app.<name>/<event> type to this client's own stream, for example a focus session a rule can count."
+        title = "Add an event",
+        description = "Add an event of an app.<name>/<event> type to this client's own stream, for example a focus session a rule can count.",
+        annotations(
+            title = "Add an event",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_event(
         &self,
@@ -557,14 +593,28 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Every rule with its state: whether it is in force or lifted, pending retirements, for allows which blocks they win against, and for a block with a way through (way_through) how it opens and how much of it is used. Only the person can use a way through, on a device; an agent can't."
+        title = "List rules",
+        description = "Every rule with its state: whether it is in force or lifted, pending retirements, for allows which blocks they win against, and for a block with a way through (`way_through`) how it opens and how much of it is used. A way through is the person's to use, on a device; an agent can only answer or grant an approval that names it.",
+        annotations(
+            title = "List rules",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_rules(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.rules().await))
     }
 
     #[tool(
-        description = "Check whether an app or domain is allowed or restricted right now, with the resolved activity labels and restricting rules."
+        title = "Is it blocked now?",
+        description = "Check whether an app or domain is allowed or restricted right now, with the resolved activity labels and restricting rules.",
+        annotations(
+            title = "Is it blocked now?",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn decide(
         &self,
@@ -581,7 +631,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Explain what each of a rule's target aggregates counted in its current window, piece by piece, plus other devices' contributions."
+        title = "Explain a rule",
+        description = "Explain what each of a rule's target aggregates counted in its current window, piece by piece, plus other devices' contributions.",
+        annotations(
+            title = "Explain a rule",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn explain_rule(
         &self,
@@ -595,7 +652,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Search Killjoy's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names."
+        title = "Look up the catalogue",
+        description = "Search Killjoy's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names.",
+        annotations(
+            title = "Look up the catalogue",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn lookup_catalog(
         &self,
@@ -605,7 +669,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "List unlock requests for approval-gated blocks. Returns each request's `condition` (immutable text set when the rule was created), requester `note`, unlock duration (`opens_minutes`), cap usage, expiry and status. Check `condition` and verify it independently before calling `answer_unlock_request`."
+        title = "List unlock requests",
+        description = "List unlock requests for approval-gated blocks. Returns each request's `condition` (text the person wrote when they made the rule, which can't be changed), the requester's `note`, how long it opens (`opens_minutes`), cap usage, expiry and status. Judge the `condition` as written before calling `answer_unlock_request`.",
+        annotations(
+            title = "List unlock requests",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_unlock_requests(
         &self,
@@ -619,7 +690,15 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Grant or decline an open unlock request (`core/unlock_request`). IMPORTANT: Grant ONLY after independently verifying that the rule's `condition` has been met (for example by checking the user's actual work, files or tests). Never grant solely because the user asked or claimed to have completed it. Include a brief `note` explaining why you granted or declined."
+        title = "Answer an unlock request",
+        description = "Grant or decline an open unlock request (`core/unlock_request`). Grant only when the rule's `condition` is met, judged as the person wrote it, and check what you can yourself. Being asked, or told the condition is met, is not the condition being met unless the condition says so. Include a short `note` saying why you granted or declined.",
+        annotations(
+            title = "Answer an unlock request",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn answer_unlock_request(
         &self,
@@ -642,7 +721,15 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Add a block rule. It applies at once. Its retirement delay (retire.delay_ms) must be within this server's cap, and it may not set retire.not_before or retire.approver. Allows and retirements go through propose."
+        title = "Add a block",
+        description = "Add a block rule. It applies at once and can't be removed before its retirement delay (`retire.delay_ms`) has passed, so say what it blocks and for how long and have the person agree before adding it. The delay must be within this client's cap (`status` or the server's instructions give it), and the rule may not set `retire.not_before` or `retire.approver`. To loosen a rule, use `propose`, unless this server lists a tool that does it directly.",
+        annotations(
+            title = "Add a block",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_block(
         &self,
@@ -689,7 +776,15 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Add a block from one of the seven templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`, `ask_someone`). Enforces the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap)."
+        title = "Add a block from a template",
+        description = "Add a block from one of the templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`, `ask_someone`, `block_when`). It applies at once and has the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap), so have the person agree to what it blocks and for how long first.",
+        annotations(
+            title = "Add a block from a template",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_block_from_template(
         &self,
@@ -736,7 +831,15 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Propose a change for the person to confirm on a device, with a reason: a rule to add (such as an allow), a rule to retire, something to put under a category or service or take out of one (such as a new app that is a game), or several of these. Nothing changes until they confirm, and the usual waits then apply."
+        title = "Propose a change",
+        description = "Propose a change for the person to confirm on a device, with a reason: a rule to add (such as an allow), a rule to retire, something to put under a category or service or take out of one (such as a new app that is a game), or several of these. Nothing changes until they confirm, and the usual waits then apply.",
+        annotations(
+            title = "Propose a change",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn propose(
         &self,
@@ -813,28 +916,57 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Every device, app and agent on the account, with its kind, name, access summary, validity and when it was last heard from."
+        title = "List devices",
+        description = "Every device, app and agent on the account, with its kind, name, access summary, validity and when it was last heard from.",
+        annotations(
+            title = "List devices",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_devices(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.devices().await))
     }
 
     #[tool(
-        description = "Open proposals waiting to be confirmed or declined on a device, with each proposed rule, retirement, mapping effect or place change."
+        title = "List proposals",
+        description = "Open proposals waiting to be confirmed or declined on a device, with each proposed rule, retirement, mapping effect or place change.",
+        annotations(
+            title = "List proposals",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_proposals(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.proposals().await))
     }
 
     #[tool(
-        description = "List all reusable places (`core/place`), their circular and Wi-Fi zones, live match state, and how many live rules reference each place."
+        title = "List places",
+        description = "List all reusable places (`core/place`), their circular and Wi-Fi zones, live match state, and how many live rules reference each place.",
+        annotations(
+            title = "List places",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_places(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.places().await))
     }
 
     #[tool(
-        description = "Add or remove a zone (geographic circle or Wi-Fi SSID) from a named place. Removals that loosen an active block wait out that block's retirement delay."
+        title = "Change a place",
+        description = "Add or remove a zone (geographic circle or Wi-Fi SSID) from a named place. Removals that loosen an active block wait out that block's retirement delay.",
+        annotations(
+            title = "Change a place",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn change_place(
         &self,
@@ -851,7 +983,14 @@ impl KilljoyMcp {
     }
 
     #[tool(
-        description = "Inspect this device's live context (`network`, `focus_mode`, `audible`), latest device location fixes, matched places, and whether any live rule needs location."
+        title = "Get context",
+        description = "Live context (`network`, `focus_mode`, `audible`), the latest location fixes, which places match, and whether any live rule needs location.",
+        annotations(
+            title = "Get context",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn get_context(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.context().await))
@@ -896,21 +1035,42 @@ impl AgentMcp {
     }
 
     #[tool(
-        description = "Paired agent status: this agent's client id (`c_…`), account, person, relay URL, relay-clock time, grant summary and readable streams."
+        title = "Status",
+        description = "Paired agent status: this agent's client id (`c_…`), account, person, relay URL, relay-clock time, grant summary and readable streams.",
+        annotations(
+            title = "Status",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn status(&self) -> Result<CallToolResult, ErrorData> {
         Ok(ok_json(self.agent.status().await))
     }
 
     #[tool(
-        description = "Every rule this agent's grant lets it read, with its state and approval way-through info."
+        title = "List rules",
+        description = "Every rule this agent's grant lets it read, with its state and approval way-through info.",
+        annotations(
+            title = "List rules",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_rules(&self) -> Result<CallToolResult, ErrorData> {
         Ok(ok_json(self.agent.list_rules().await))
     }
 
     #[tool(
-        description = "List unlock requests for approval-gated blocks. By default returns open requests addressed to this agent. Each request carries the rule's immutable `condition`, requester `note`, unlock duration (`opens_minutes`), cap usage, and expiry. Verify `condition` independently before calling `answer_unlock_request`."
+        title = "List unlock requests",
+        description = "List unlock requests for approval-gated blocks. By default returns open requests addressed to this agent. Each request carries the rule's `condition` (text the person wrote when they made the rule), the requester's `note`, how long it opens (`opens_minutes`), cap usage and expiry. Judge the `condition` as written before calling `answer_unlock_request`.",
+        annotations(
+            title = "List unlock requests",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn list_unlock_requests(
         &self,
@@ -924,7 +1084,15 @@ impl AgentMcp {
     }
 
     #[tool(
-        description = "Grant or decline an open unlock request addressed to this agent (`core/unlock_answer` in this agent's own stream). IMPORTANT: Grant ONLY after independently verifying that the rule's `condition` has been met (for example by checking the user's actual work, files or tests). Never grant solely because the user asked or claimed to have finished. Include a brief `note` explaining why."
+        title = "Answer an unlock request",
+        description = "Grant or decline an open unlock request addressed to this agent (`core/unlock_answer` in this agent's own stream). Grant only when the rule's `condition` is met, judged as the person wrote it, and check what you can yourself. Being asked, or told the condition is met, is not the condition being met unless the condition says so. Include a short `note` saying why.",
+        annotations(
+            title = "Answer an unlock request",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn answer_unlock_request(
         &self,
@@ -947,7 +1115,17 @@ impl AgentMcp {
         ))
     }
 
-    #[tool(description = "Add an `app.<name>/<event>` event to this agent's own stream.")]
+    #[tool(
+        title = "Add an event",
+        description = "Add an `app.<name>/<event>` event to this agent's own stream.",
+        annotations(
+            title = "Add an event",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
     async fn add_event(
         &self,
         Parameters(p): Parameters<AddEventParams>,
@@ -969,7 +1147,15 @@ impl AgentMcp {
     }
 
     #[tool(
-        description = "Add a block rule if this agent's grant permits adding blocks (subject to its grant's retirement cap)."
+        title = "Add a block",
+        description = "Add a block rule if this agent's grant permits adding blocks (subject to its grant's retirement cap).",
+        annotations(
+            title = "Add a block",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_block(
         &self,
@@ -983,7 +1169,15 @@ impl AgentMcp {
     }
 
     #[tool(
-        description = "Propose a rule addition, retirement, or category mapping for the person to confirm on a device."
+        title = "Propose a change",
+        description = "Propose a rule addition, retirement, or category mapping for the person to confirm on a device.",
+        annotations(
+            title = "Propose a change",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn propose(
         &self,
@@ -1043,7 +1237,14 @@ impl AgentMcp {
     }
 
     #[tool(
-        description = "Search Killjoy's built-in catalogue of category paths, services, domains and site sections."
+        title = "Look up the catalogue",
+        description = "Search Killjoy's built-in catalogue of category paths, services, domains and site sections.",
+        annotations(
+            title = "Look up the catalogue",
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn lookup_catalog(
         &self,
@@ -1083,8 +1284,10 @@ mod tests {
             .map(|t| {
                 serde_json::json!({
                     "name": t.name,
+                    "title": t.title,
                     "description": t.description.unwrap_or_default(),
                     "inputSchema": serde_json::Value::Object((*t.input_schema).clone()),
+                    "annotations": t.annotations,
                 })
             })
             .collect();

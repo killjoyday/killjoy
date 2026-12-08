@@ -293,7 +293,7 @@ async function connectHttpByPairing(
       if (status !== 200) throw new Error(`tools/call ${name} HTTP ${status}: ${JSON.stringify(body)}`);
       return {
         isError: Boolean(body.result.isError),
-        data: body.result.structuredContent,
+        data: body.result.isError ? undefined : JSON.parse(body.result.content[0].text),
         text: body.result.content?.[0]?.text ?? "",
       };
     },

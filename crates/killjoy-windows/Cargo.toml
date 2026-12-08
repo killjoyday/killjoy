@@ -6,6 +6,7 @@ edition.workspace = true
 # killjoy-node's dependencies need 1.88 (as in killjoy-cli).
 rust-version = "1.88"
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "killjoy-windows-probe"

@@ -6,6 +6,7 @@ edition.workspace = true
 # rmcp needs 1.88.
 rust-version = "1.88"
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "killjoy"

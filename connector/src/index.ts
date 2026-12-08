@@ -4,7 +4,7 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
 import { Connection } from "./connection.ts";
-import { checkRateLimit, clientAddress, limitPeriods } from "./limits.ts";
+import { checkRateLimit, clientAddress, limitPeriods, tokenLimitKey } from "./limits.ts";
 import {
   extractConnectionIdFromToken,
   getOAuthForOrigin,
@@ -180,11 +180,23 @@ export default {
       const limited = await checkRateLimit({
         limiter: env.RL_TOKEN,
         scope: "token",
-        key: address,
+        key: await tokenLimitKey(request),
         periodSeconds: periods.token,
         message: "Too many token requests. Try again shortly.",
       });
       if (limited) return limited;
+    }
+
+    // OpenAI's plugin directory checks that we serve the MCP host by fetching a
+    // token it shows in its portal from here, as plain text. The token is the
+    // Worker secret OPENAI_APPS_CHALLENGE (`wrangler secret put`), so it can be
+    // set or changed without a deploy; with none set, there is nothing here.
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/.well-known/openai-apps-challenge") {
+      const token = (env as Env & { OPENAI_APPS_CHALLENGE?: string }).OPENAI_APPS_CHALLENGE?.trim();
+      if (!token) return new Response("Not Found", { status: 404 });
+      return new Response(token, {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
     }
 
     const { provider } = getOAuthForOrigin(url.origin, handleMcpHttp);

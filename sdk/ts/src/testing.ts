@@ -8,7 +8,7 @@
 // app or agent under development something to pair with.
 
 import { type AccountBundle, BUNDLE_VERSION } from "./account-link.ts";
-import { b64, equalBytes } from "./encoding.ts";
+import { b64, equalBytes, fromB64 } from "./encoding.ts";
 import { KilljoyError, RelayError } from "./errors.ts";
 import { type Decoded, decodeEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
@@ -38,6 +38,8 @@ export interface TestDeviceOptions {
   relay: string;
   /** The relay's `SIGNUP_TOKEN`, if it has one. */
   signupToken?: string | undefined;
+  /** A signup ticket from the accounts service (`POST /api/tickets`), which the relay takes in place of the token. */
+  signupTicket?: string | undefined;
   name?: string | undefined;
   fetch?: FetchLike | undefined;
   webSocket?: ((url: string) => WebSocketLike) | undefined;
@@ -86,6 +88,7 @@ export class TestDevice {
   readonly personKey: string;
   readonly secret: AccountSecret;
   readonly name: string;
+  readonly #options: TestDeviceOptions;
   /** Every stream this device has announced, with all its epochs, oldest first. */
   readonly #keys = new Map<string, Epoch[]>();
   /** `ext` streams by owner, as published in the directory. */
@@ -105,6 +108,7 @@ export class TestDevice {
     this.personKey = b64(personKey);
     this.secret = secret;
     this.name = options.name ?? "test device";
+    this.#options = options;
     this.relay = new RelayClient({
       baseUrl: options.relay,
       identity,
@@ -140,7 +144,7 @@ export class TestDevice {
       expires_at: null,
       issuer: identity.client,
     }, personKey);
-    await device.relay.createAccount(device.account, root, options.signupToken);
+    await device.relay.createAccount(device.account, root, options.signupToken, options.signupTicket);
     for (const streamClass of ["summary", "rules", "state"] as const) await device.#announce(device.streamId(streamClass));
     await device.#announce(device.streamId("detail"));
     return device;
@@ -148,6 +152,55 @@ export class TestDevice {
 
   get client(): string {
     return this.identity.client;
+  }
+
+  /**
+   * Adds another device of this device's person, as pairing a device would
+   * (every stream, and it may issue), wraps it every key this device holds,
+   * announces its own `detail` stream, and returns it.
+   */
+  async addDevice(name: string): Promise<TestDevice> {
+    await this.syncKeys();
+    const identity = Identity.generate();
+    const grant = signGrant(this.identity, {
+      v: 2,
+      account: this.account,
+      client: identity.client,
+      sign_key: identity.signKeyB64,
+      enc_key: identity.encKeyB64,
+      kind: "device",
+      person: this.person,
+      person_key: this.personKey,
+      streams: { [ALL_STREAMS]: ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: this.relay.now(),
+      expires_at: null,
+      issuer: this.client,
+    });
+    await this.relay.registerGrant(this.account, grant);
+    for (const [stream, epochs] of this.#keys) {
+      await this.#wrap(stream, epochs, new Map([[identity.client, identity.encKey]]));
+    }
+    const device = new TestDevice({ ...this.#options, name }, identity, this.account, fromB64(this.personKey), this.secret);
+    await device.relay.syncClock();
+    await device.syncKeys();
+    const detail = device.streamId("detail");
+    await device.#announce(detail, device.#readers(await device.grants(), detail));
+    return device;
+  }
+
+  /**
+   * Gives this device an `ext` stream of its own, as a Killjoy device has, and
+   * lists it with this device's name in `core/directory`, which is where
+   * readers find a device's name (`docs/protocol.md`, "Names").
+   */
+  async publishOwnName(): Promise<void> {
+    await this.syncKeys();
+    const own = newExtStreamId();
+    this.#ext.set(own, { owner: this.client, name: this.name });
+    await this.#announce(own, this.#readers(await this.grants(), own));
+    await this.publishDirectory();
   }
 
   /** The id of a core stream. `detail` defaults to this device's own. */
