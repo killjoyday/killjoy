@@ -680,6 +680,8 @@ mod dispatch_tests {
     #[tokio::test]
     async fn dispatch_serves_routes_with_or_without_v1_prefix() {
         let backend = Arc::new(FakeBackend::new());
+        // Status carries the time, so pin it: the two replies are compared byte for byte.
+        backend.set_now(Some(crate::testing::now()));
         let app = router(backend);
 
         let (status, bytes) = dispatch(&app, "GET", "/status", None).await;
