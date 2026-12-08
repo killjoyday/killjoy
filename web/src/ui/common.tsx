@@ -312,17 +312,14 @@ export function focusPoint(e: { currentTarget: EventTarget | null }): { clientX:
 // ------------------------------------------------ Android-matched primitives
 
 /**
- * The day's total, set large and condensed like the draught marks on a hull:
- * "2 h 14 min" (matching Android `TotalFigure`).
+ * The day's total, set large and condensed: "2 h 14 min" (matching Android `TotalFigure`).
  */
 export function TotalFigure({
   seconds,
   compact = false,
-  tone,
 }: {
   seconds: number;
   compact?: boolean;
-  tone?: 'brass';
 }) {
   const whole = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(whole / 3600);
@@ -332,7 +329,7 @@ export function TotalFigure({
   const aria = duration(seconds);
   return (
     <div
-      class={`hero-figure${compact ? ' compact' : ''}${tone ? ` ${tone}` : ''}`}
+      class={`hero-figure${compact ? ' compact' : ''}`}
       aria-label={aria}
     >
       {hours > 0 && (
@@ -365,7 +362,7 @@ export function Fact({
 }: {
   label: string;
   value: ComponentChildren;
-  tone?: 'tide' | 'brass' | 'flare';
+  tone?: 'ink' | 'sun' | 'pink';
 }) {
   return (
     <div class="fact-row">
@@ -379,7 +376,7 @@ const HOLD_MS = 1100;
 
 /**
  * A button that has to be held down for 1.1 s to fire, matching Android's
- * `HoldButton`. A brass fill sweeps across the ink background while held.
+ * `HoldButton`. A sun fill sweeps across the ink background while held.
  * Keyboard users hold Space or Enter (or activate directly via double-click / Enter release fallback if assistive tech clicks).
  */
 export function HoldButton({
@@ -459,6 +456,15 @@ export function HoldButton({
     >
       <span class="hold-fill" style={{ width: `${pct}%` }} aria-hidden="true" />
       <span class="hold-label">{text}</span>
+      {pct > 0 && (
+        <span
+          class="hold-label-on-sun"
+          style={{ clipPath: `inset(0 ${100 - pct}% 0 0)` }}
+          aria-hidden="true"
+        >
+          {text}
+        </span>
+      )}
     </button>
   );
 }

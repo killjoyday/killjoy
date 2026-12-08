@@ -154,13 +154,13 @@ export function Places() {
           <Fact
             label="Matched places"
             value={inside.length > 0 ? list(inside) : 'Outside saved places'}
-            tone={inside.length > 0 ? 'tide' : undefined}
+            tone={inside.length > 0 ? 'ink' : undefined}
           />
           <Fact label="Wi-Fi" value={wifiEntry || 'Not reported'} />
           <Fact
             label="Focus mode"
             value={focusEntry === 'dnd' ? 'Do Not Disturb on' : 'Off'}
-            tone={focusEntry === 'dnd' ? 'brass' : undefined}
+            tone={focusEntry === 'dnd' ? 'sun' : undefined}
           />
           {ctxRes.locations.length > 0 && (
             <Fact
@@ -217,7 +217,7 @@ export function Places() {
                           : `${place.rule_count} rules`}
                     </span>
                   </div>
-                  {place.inside && <span class="tag tide">Here now</span>}
+                  {place.inside && <span class="tag active">Here now</span>}
                 </div>
                 <ul class="zone-list">
                   {place.zones.map((zv, idx) => (
@@ -225,7 +225,7 @@ export function Places() {
                       <div>
                         <span class="small num">{zoneSummary(zv.zone)}</span>
                         {zv.matched && (
-                          <span class="small" style={{ color: 'var(--tide)', marginLeft: '8px' }}>
+                          <span class="small" style={{ color: 'var(--ink)', fontWeight: 600, marginLeft: '8px' }}>
                             matched
                           </span>
                         )}
@@ -238,7 +238,7 @@ export function Places() {
                       {!readOnly && zv.removing_at === undefined && (
                         <button
                           type="button"
-                          class="button quiet danger small"
+                          class="button quiet small"
                           disabled={offline || busy}
                           onClick={() => {
                             setError(null);
