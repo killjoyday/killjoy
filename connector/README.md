@@ -16,7 +16,8 @@
 | `src/limits.ts` | Workers rate limiting: per address on `/register` and `/authorize`, per grant on `/token` and `/revoke` (falling back to the client, then the address), per connection on `/mcp`. |
 | `src/pages.ts`, `src/http.ts` | Plain server-rendered `/`, `/authorize`, and pairing pages, security headers, and browser-binding cookie helpers. |
 | `scripts/sync-core.mjs` | Copies `../web/src/core/generated/` into `src/core/generated/` (git-ignored). |
-| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`, and `plugin.test.ts` for `plugins/killjoy`) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
+| `scripts/review-data.ts`, `scripts/review-seed.ts` | The app directories' reviewers' sample account, and the command that writes it to the review sign-in (`docs/plugins.md`, "Reviewer account"). |
+| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`, `plugin.test.ts` for `plugins/killjoy`, and `review-data.test.ts` for the reviewers' sample account) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
 
 ## WebAssembly core and shared tool definitions
 

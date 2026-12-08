@@ -279,8 +279,13 @@ export class RelayClient {
   // --- Accounts, grants and revocations ----------------------------------------
 
   /** `POST /accounts`. Signed by the root key, whose self-issued grant is `rootGrant`. */
-  async createAccount(account: string, rootGrant: string, signupToken?: string): Promise<AccountInfo> {
-    const body = { account, root_grant: rootGrant, ...(signupToken === undefined ? {} : { signup_token: signupToken }) };
+  async createAccount(account: string, rootGrant: string, signupToken?: string, signupTicket?: string): Promise<AccountInfo> {
+    const body = {
+      account,
+      root_grant: rootGrant,
+      ...(signupToken === undefined ? {} : { signup_token: signupToken }),
+      ...(signupTicket === undefined ? {} : { signup_ticket: signupTicket }),
+    };
     return this.#send("POST", "/v1/accounts", AccountInfo, { body });
   }
 
