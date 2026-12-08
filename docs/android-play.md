@@ -62,7 +62,7 @@ scripts/android-build-app.sh :app:bundlePlayRelease
 
 ### Play App Signing note for App Links
 
-Once Google Play re-signs releases with the Google-held app signing key, add the **App signing key certificate SHA-256 fingerprint** (from Play Console → Setup → App signing) to `accounts/wrangler.jsonc` so `https://accounts.killjoy.day/.well-known/assetlinks.json` verifies `/app/return` App Links for Play-installed builds (the upload key fingerprint alone will not match Play-re-signed installs).
+Google Play re-signs releases with keys it holds, so `accounts/wrangler.jsonc` lists their certificates beside our release key, and `https://accounts.killjoy.day/.well-known/assetlinks.json` verifies `/app/return` App Links for Play installs. Play Console (Test and release, App integrity, App signing) shows two for `day.killjoy`: the key in use, SHA-256 `7E:13:91:…:A3:46`, and one it calls the previous key, `D0:43:81:…:AD:B5`, which is the one its own Digital Asset Links snippet names. Both are listed. The first closed-test release, `0.2.0 (2)`, was sent for review on 9 December 2026 on track `4698740660329742338`.
 
 ## Before submitting
 

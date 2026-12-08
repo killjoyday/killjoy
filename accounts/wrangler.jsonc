@@ -51,8 +51,12 @@
     "RELAY_URL": "https://relay.killjoy.day",
     "CONNECTOR_ORIGINS": "https://mcp.killjoy.day",
     "ANDROID_APP_PACKAGE": "day.killjoy",
-    // Release signing certificate followed by the standard debug certificate for emulator testing.
-    "ANDROID_APP_SHA256_FINGERPRINTS": "39:63:BC:E4:E9:0D:57:9B:CB:8D:F8:E9:9C:35:84:29:51:55:D2:60:EB:6F:58:C5:9E:B4:F3:36:70:C3:0A:01,18:BF:3E:D0:5A:E9:07:30:73:83:68:F0:4E:D3:58:8F:DD:81:3A:2A:6B:D8:C9:76:6F:63:43:63:60:9E:6B:25",
+    // In order: our release key (direct installs, and the upload key for Play);
+    // Google Play's two app signing keys for day.killjoy (the one in use since
+    // 8 December 2026 and the one Play lists as previous, which is the one its
+    // own Digital Asset Links snippet names); and this machine's debug key, for
+    // emulator testing. Take the debug key out before the app is public.
+    "ANDROID_APP_SHA256_FINGERPRINTS": "39:63:BC:E4:E9:0D:57:9B:CB:8D:F8:E9:9C:35:84:29:51:55:D2:60:EB:6F:58:C5:9E:B4:F3:36:70:C3:0A:01,7E:13:91:A8:E6:CA:15:AE:B7:D9:4F:43:4E:6F:2C:FC:9A:68:23:95:21:19:64:22:59:CF:5F:A6:48:23:A3:46,D0:43:81:B0:18:6C:09:BF:06:79:8A:D8:63:82:57:86:5C:97:1E:A1:08:81:6F:15:17:92:05:06:56:32:AD:B5,18:BF:3E:D0:5A:E9:07:30:73:83:68:F0:4E:D3:58:8F:DD:81:3A:2A:6B:D8:C9:76:6F:63:43:63:60:9E:6B:25",
     "WEBAUTHN_RP_ID": "killjoy.day",
     "EMAIL_FROM_ADDRESS": "sign-in@killjoy.day",
     "EMAIL_FROM_NAME": "Killjoy",
