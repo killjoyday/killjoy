@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import os from "node:os";
@@ -19,6 +20,9 @@ export const accountsDir = path.join(repoRoot, "accounts");
 export const distChromium = path.join(extRoot, "dist", "chromium");
 export const mastBin = path.join(repoRoot, "target", "debug", "mast");
 export const mastdBin = path.join(repoRoot, "target", "debug", "mastd");
+export const relayProxyBin = path.join(repoRoot, "target", "debug", "examples", "relay-proxy");
+export const shotsDir = path.join(repoRoot, "design", "extension", "integrated");
+export const SAVE_SCREENSHOTS = process.env.SCREENSHOTS === "1";
 export const EXPECTED_EXT_ID = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
 
 // Deterministic test-only 32-byte base64url keys for the local accounts Worker.
@@ -229,6 +233,42 @@ export function mastJson(sockPath, args, input = undefined) {
   return JSON.parse(mast(sockPath, ["--json", ...args], input));
 }
 
+export function mastdApi(sockPath, method, apiPath, body = undefined) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const req = http.request(
+      {
+        socketPath: sockPath,
+        path: apiPath,
+        method,
+        headers: payload
+          ? {
+              "content-type": "application/json",
+              "content-length": Buffer.byteLength(payload),
+            }
+          : {},
+      },
+      (res) => {
+        let out = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => {
+          out += c;
+        });
+        res.on("end", () => {
+          let parsed = out;
+          try {
+            parsed = out ? JSON.parse(out) : null;
+          } catch {}
+          resolve({ status: res.statusCode ?? 0, body: parsed });
+        });
+      }
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
 export function appendObservation(platformDir, kind) {
   fs.appendFileSync(path.join(platformDir, "observations.jsonl"), `${JSON.stringify(kind)}\n`);
 }
@@ -241,6 +281,144 @@ export async function holdButton(page, locator, ms = 1250) {
   await page.mouse.down();
   await page.waitForTimeout(ms);
   await page.mouse.up();
+}
+
+export async function settlePage(page) {
+  await page.evaluate(() => document.fonts?.ready).catch(() => {});
+  await page.waitForTimeout(180);
+}
+
+export async function capturePage(
+  page,
+  name,
+  { sizes = [390, 1280], themes = ["light", "dark"] } = {}
+) {
+  if (!SAVE_SCREENSHOTS) return;
+  fs.mkdirSync(shotsDir, { recursive: true });
+  const prevViewport = page.viewportSize();
+  for (const width of sizes) {
+    const height = width <= 420 ? 844 : 800;
+    await page.setViewportSize({ width, height });
+    for (const theme of themes) {
+      await page.emulateMedia({ colorScheme: theme });
+      await settlePage(page);
+      const suffix =
+        themes.length === 1
+          ? `${name}-${width}.png`
+          : `${name}-${width}-${theme}.png`;
+      await page.screenshot({
+        path: path.join(shotsDir, suffix),
+        fullPage: false,
+      });
+    }
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  if (prevViewport) {
+    await page.setViewportSize(prevViewport);
+  }
+}
+
+export async function capturePopup(page, name) {
+  if (!SAVE_SCREENSHOTS) return;
+  fs.mkdirSync(shotsDir, { recursive: true });
+  const prevViewport = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 580 });
+  for (const theme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme: theme });
+    await settlePage(page);
+    await page.screenshot({
+      path: path.join(shotsDir, `${name}-${theme}.png`),
+      fullPage: true,
+    });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+  if (prevViewport) {
+    await page.setViewportSize(prevViewport);
+  }
+}
+
+export async function addDomainInMatcherAdder(page, domain) {
+  await page.getByRole("combobox", { name: "Kind", exact: true }).first().selectOption("domain");
+  await page.getByRole("combobox", { name: "Domain", exact: true }).first().fill(domain);
+  await page.getByRole("button", { name: "Add", exact: true }).first().click();
+}
+
+export async function authenticateEmailAccount(context, accountsUrl, email) {
+  const authPage = await context.newPage();
+  await authPage.goto(`${accountsUrl}/`, { waitUntil: "domcontentloaded" });
+  await authPage.fill("#signin-email", email);
+  await authPage.click('#email-start-form button[type="submit"]');
+  const emailCode = await waitForCondition(async () => {
+    const res = await fetch(`${accountsUrl}/__dev/outbox`);
+    if (!res.ok) return null;
+    const { messages } = await res.json();
+    const matches = messages.filter((m) => m.to_email === email);
+    const msg = matches[matches.length - 1];
+    const match = msg?.text_body?.match(/\b(\d{6})\b/);
+    return match ? match[1] : null;
+  }, `email verification code for ${email} in /__dev/outbox`);
+  await authPage.fill("#verify-code", emailCode);
+  await authPage.click('#email-verify-form button[type="submit"]');
+  await authPage.waitForURL("**/account", { timeout: 15_000 });
+  return authPage;
+}
+
+export async function startRelayProxy(upstreamUrl) {
+  if (!fs.existsSync(relayProxyBin)) {
+    throw new Error(`Missing ${relayProxyBin}; build and pull relay-proxy first.`);
+  }
+  const controlPort = await getFreePort();
+  const proc = spawn(relayProxyBin, [upstreamUrl, String(controlPort)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  const logs = [];
+  proc.stdout.on("data", (d) => {
+    const s = d.toString();
+    out += s;
+    logs.push(s);
+  });
+  proc.stderr.on("data", (d) => logs.push(d.toString()));
+
+  const proxyUrl = await waitForCondition(() => {
+    if (proc.exitCode !== null) {
+      throw new Error(`relay-proxy exited early (${proc.exitCode}): ${logs.join("")}`);
+    }
+    const m = out.match(/relay through the proxy:\s*(http:\/\/127\.0\.0\.1:\d+)/);
+    return m ? m[1] : null;
+  }, "relay-proxy startup", 15_000, 100);
+
+  const controlUrl = `http://127.0.0.1:${controlPort}`;
+  await waitForHttp(`${controlUrl}/withheld`, proc, "relay-proxy control");
+
+  async function command(cmdPath) {
+    const res = await fetch(`${controlUrl}${cmdPath}`);
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`relay-proxy ${cmdPath} failed (${res.status}): ${text}`);
+    }
+    return text;
+  }
+
+  async function stop() {
+    if (proc.exitCode === null) {
+      proc.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 250));
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+    }
+  }
+
+  return {
+    proc,
+    proxyUrl,
+    controlUrl,
+    logs,
+    holdEvents: (streamId, senderId) =>
+      command(`/hold-events?stream=${encodeURIComponent(streamId)}&sender=${encodeURIComponent(senderId)}`),
+    release: () => command("/release"),
+    withheld: () => command("/withheld"),
+    stop,
+  };
 }
 
 export async function startLocalServices(workDir, { enableDashboard = false } = {}) {
@@ -336,11 +514,14 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
 
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Etc/UTC";
 
+  let mastdIndex = 0;
+
   async function startMastdInstance(name, { dashboard = false } = {}) {
-    const instDir = path.join(workDir, `mastd-${name}`);
-    const dataDir = path.join(instDir, "data");
-    const platformDir = path.join(instDir, "platform");
-    const sockPath = path.join(instDir, "mast.sock");
+    // Keep Unix socket paths short enough for Linux SUN_LEN (108 bytes) even inside deep worktree paths.
+    const instDir = path.join(workDir, `m${mastdIndex++}`);
+    const dataDir = path.join(instDir, "d");
+    const platformDir = path.join(instDir, "p");
+    const sockPath = path.join(instDir, "s");
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(platformDir, { recursive: true });
     const args = [
@@ -360,11 +541,35 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
     } else {
       args.push("--no-dashboard");
     }
-    const proc = spawn(mastdBin, args, { stdio: ["ignore", "pipe", "pipe"] });
-    children.push(proc);
-    proc.stderr.on("data", (d) => mastdLogs.push(`[${name}] ${d.toString()}`));
-    await waitForFile(sockPath);
-    return { proc, sockPath, dataDir, platformDir };
+    const startProc = async () => {
+      const proc = spawn(mastdBin, args, { stdio: ["ignore", "pipe", "pipe"] });
+      children.push(proc);
+      proc.stderr.on("data", (d) => mastdLogs.push(`[${name}] ${d.toString()}`));
+      await waitForFile(sockPath);
+      return proc;
+    };
+    let proc = await startProc();
+    const stop = async () => {
+      if (proc.exitCode === null) {
+        proc.kill("SIGTERM");
+        await waitForCondition(() => proc.exitCode !== null, `${name} mastd to stop`, 10_000, 100);
+      }
+      fs.rmSync(sockPath, { force: true });
+    };
+    const restart = async () => {
+      await stop();
+      proc = await startProc();
+    };
+    return {
+      get proc() {
+        return proc;
+      },
+      sockPath,
+      dataDir,
+      platformDir,
+      stop,
+      restart,
+    };
   }
 
   const desktop = await startMastdInstance("Desktop", { dashboard: enableDashboard });
