@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import migration0001 from "../migrations/0001_initial.sql?raw";
 import migration0002 from "../migrations/0002_agent_links_and_connections.sql?raw";
 import migration0003 from "../migrations/0003_same_device_links.sql?raw";
+import migration0004 from "../migrations/0004_email_link_browser.sql?raw";
 import { b64, base32, randomBytes, sha256, utf8 } from "../src/encoding";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { EncKeyPair, Identity } from "../../sdk/ts/src/keys.ts";
@@ -12,7 +13,7 @@ let migrated = false;
 
 export async function ensureMigrated(): Promise<void> {
   if (migrated) return;
-  for (const sql of [migration0001, migration0002, migration0003]) {
+  for (const sql of [migration0001, migration0002, migration0003, migration0004]) {
     const statements = sql
       .split(";")
       .map((s) => s.replace(/--[^\n]*/g, "").trim())

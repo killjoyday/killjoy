@@ -14,7 +14,7 @@ import {
 import { createUser, getIdentity, getUserByEmail, normalizeEmail } from "./db";
 import { renderCodeEmail, sendEmail } from "./email";
 import type { AccountsConfig } from "./env";
-import { HttpError, sanitizeNextUrl } from "./http";
+import { HttpError, parseCookies, sanitizeNextUrl } from "./http";
 import { createSession } from "./session";
 
 export const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
@@ -45,6 +45,33 @@ interface EmailCodeRow {
   created_at: number;
   expires_at: number;
   used_at: number | null;
+  browser_hash: string | null;
+}
+
+// A sign-in link from an email is honoured only in the browser that asked for
+// it. The browser is recognised by this cookie, set when the code is requested.
+export const EMAIL_BROWSER_COOKIE = "__Host-killjoy_email";
+const EMAIL_BROWSER_COOKIE_MAX_AGE_S = 60 * 60;
+const EMAIL_BROWSER_TOKEN_RE = /^[A-Za-z0-9_-]{32,64}$/;
+
+function hashEmailBrowser(token: string): string {
+  return sha256B64(`killjoy/email-browser/v1\n${token}`);
+}
+
+/** This browser's token for emailed links (kept if it has one), and the cookie that sets it. */
+export function emailBrowserToken(request: Request): { token: string; setCookie: string } {
+  const existing = parseCookies(request).get(EMAIL_BROWSER_COOKIE);
+  const token = existing && EMAIL_BROWSER_TOKEN_RE.test(existing) ? existing : randomToken(24);
+  return {
+    token,
+    setCookie: `${EMAIL_BROWSER_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${EMAIL_BROWSER_COOKIE_MAX_AGE_S}`,
+  };
+}
+
+function isRequestingBrowser(request: Request, browserHash: string | null): boolean {
+  const token = parseCookies(request).get(EMAIL_BROWSER_COOKIE);
+  if (!browserHash || !token || !EMAIL_BROWSER_TOKEN_RE.test(token)) return false;
+  return timingSafeEqualString(hashEmailBrowser(token), browserHash);
 }
 
 function hashEmailCode(codeId: string, code: string): string {
@@ -94,6 +121,7 @@ export async function startEmailSignIn(
   origin: string,
   rawEmail: string,
   rawNext: string | undefined,
+  browserToken: string,
   now = Date.now(),
 ): Promise<void> {
   const email = normalizeEmail(rawEmail);
@@ -108,8 +136,8 @@ export async function startEmailSignIn(
 
   await env.DB.prepare(
     `INSERT INTO email_codes
-     (id, email, purpose, user_id, code_hash, link_token_hash, attempts, max_attempts, next_url, created_at, expires_at)
-     VALUES (?, ?, 'sign_in', NULL, ?, ?, 0, ?, ?, ?, ?)`,
+     (id, email, purpose, user_id, code_hash, link_token_hash, attempts, max_attempts, next_url, created_at, expires_at, browser_hash)
+     VALUES (?, ?, 'sign_in', NULL, ?, ?, 0, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -120,6 +148,7 @@ export async function startEmailSignIn(
       nextUrl,
       now,
       now + EMAIL_CODE_TTL_MS,
+      hashEmailBrowser(browserToken),
     )
     .run();
 
@@ -318,18 +347,25 @@ export async function verifyEmailChangeCode(
 
 export async function inspectEmailLinkToken(
   db: D1Database,
+  request: Request,
   rawToken: string,
   now = Date.now(),
-): Promise<{ purpose: "sign_in" | "change_email"; userId: string | null } | null> {
+): Promise<{ purpose: "sign_in" | "change_email"; userId: string | null; usableHere: boolean } | null> {
   if (!rawToken || rawToken.length < 32 || rawToken.length > 128) return null;
   const row = await db
-    .prepare("SELECT purpose, user_id, used_at, attempts, max_attempts, expires_at FROM email_codes WHERE link_token_hash = ?")
+    .prepare(
+      "SELECT purpose, user_id, used_at, attempts, max_attempts, expires_at, browser_hash FROM email_codes WHERE link_token_hash = ?",
+    )
     .bind(sha256B64(rawToken))
-    .first<Pick<EmailCodeRow, "purpose" | "user_id" | "used_at" | "attempts" | "max_attempts" | "expires_at">>();
+    .first<
+      Pick<EmailCodeRow, "purpose" | "user_id" | "used_at" | "attempts" | "max_attempts" | "expires_at" | "browser_hash">
+    >();
   if (!row || row.used_at !== null || row.expires_at <= now || row.attempts >= row.max_attempts) {
     return null;
   }
-  return { purpose: row.purpose, userId: row.user_id };
+  // An email change is tied to the signed-in account instead (checked on confirm).
+  const usableHere = row.purpose === "change_email" || isRequestingBrowser(request, row.browser_hash);
+  return { purpose: row.purpose, userId: row.user_id, usableHere };
 }
 
 export async function confirmEmailLinkToken(
@@ -355,6 +391,9 @@ export async function confirmEmailLinkToken(
     if (!currentUserId || currentUserId !== row.user_id) {
       throw new HttpError("forbidden", "sign in to the account that requested this email change");
     }
+  } else if (!isRequestingBrowser(request, row.browser_hash)) {
+    // Checked before the link is used up, so it still works in the right browser.
+    throw new HttpError("forbidden", "open this link in the browser where you asked to sign in");
   }
 
   const claimed = await db

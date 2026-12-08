@@ -160,9 +160,18 @@ export function renderSignInPage(opts: {
 export function renderEmailConfirmPage(opts: {
   token: string;
   purpose: "sign_in" | "change_email" | null;
+  /** False when a sign-in link is opened in a browser other than the one that asked for it. */
+  usableHere: boolean;
   signedIn: boolean;
 }): string {
-  const body = opts.purpose
+  const body = opts.purpose && !opts.usableHere
+    ? `
+      <div class="page-head">
+        <h1>Finish signing in where you started</h1>
+        <p>This link only works in the browser where you asked to sign in. Open it there, or type the 6-digit code from the email into that browser.</p>
+      </div>
+    `
+    : opts.purpose
     ? `
       <div class="page-head">
         <h1>${opts.purpose === "change_email" ? "Confirm your new email address" : "Finish signing in"}</h1>
@@ -672,6 +681,8 @@ export function renderLinkPage(opts: {
   checkCode: string | null;
   user: UserRow;
   bundle: BundleRow | null;
+  /** When the browser's session began. */
+  sessionCreatedAt: number;
 }): string {
   if (!opts.link) {
     return layout({
@@ -725,7 +736,13 @@ export function renderLinkPage(opts: {
   const isAttach = opts.link.purpose === "attach" || newAccount;
   // Same-device first sign-in with no existing account goes straight through
   // with no approval button because there are no existing keys to protect.
-  const autoApprove = sameDevice && newAccount && !alreadyAnswered;
+  // Only when the person signed in after the device asked, though: a session
+  // that was already in this browser may not be theirs (someone can leave a
+  // browser signed in to their own sign-in), and going straight through would
+  // then hand that sign-in the keys to the account the device is about to make.
+  // An older session gets the button, beside the address it is signed in as.
+  const signedInForThis = opts.sessionCreatedAt > opts.link.created_at;
+  const autoApprove = sameDevice && newAccount && !alreadyAnswered && signedInForThis;
 
   let heading: string;
   let title: string;
@@ -779,7 +796,7 @@ export function renderLinkPage(opts: {
       `;
     }
   } else if (newAccount) {
-    // Other-device new account (same-device newAccount took the autoApprove branch above).
+    // A new account from another device, or on this device with a session that was already here.
     heading = `Set up ${displayName}`;
     title = heading;
     showCheckCode = !sameDevice;

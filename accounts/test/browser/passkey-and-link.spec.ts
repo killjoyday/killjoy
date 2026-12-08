@@ -214,9 +214,8 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
       await route.fulfill({ status: 200, contentType: "text/plain", body: "loopback-ok" });
     });
 
-    await signInWithEmailInBrowser(page, baseURL!, "samedevice-browser@example.com");
-
-    // 1. Same-device join with no account yet -> auto-approves straight to loopback return.
+    // 1. Same-device join with no account yet -> auto-approves straight to loopback return,
+    //    because the person signs in after the device asked.
     const id1Bytes = randomBytes(16);
     const id1 = base32(id1Bytes);
     const dev1 = EncKeyPair.generate();
@@ -231,6 +230,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
       },
     });
     expect(create1.status()).toBe(201);
+    await signInWithEmailInBrowser(page, baseURL!, "samedevice-browser@example.com");
 
     await page.goto(`/link/${id1}`);
     await page.waitForURL("http://127.0.0.1:18799/return**", { timeout: 10_000 });

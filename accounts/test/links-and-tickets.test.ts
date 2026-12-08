@@ -402,9 +402,39 @@ describe("same-device links, return allowlist, /app/return and assetlinks.json",
     expect(await replay.json()).toEqual(beforeBody);
   });
 
+  it("asks before setting up a device when the browser was already signed in", async () => {
+    // A session that was here before the device asked may not be the person's own.
+    const b = new TestBrowser();
+    await b.signInWithEmail("already@example.com");
+
+    const linkId = base32(randomBytes(16));
+    expect(
+      (
+        await b.fetch("/v1/links", {
+          method: "POST",
+          omitOrigin: true,
+          json: {
+            id: linkId,
+            key: EncKeyPair.generate().publicKeyB64,
+            name: "Galaxy A56",
+            kind: "device",
+            purpose: "join",
+            return: "https://accounts.killjoy.day/app/return",
+          },
+        })
+      ).status,
+    ).toBe(201);
+
+    const pageHtml = await (await b.fetch(`/link/${linkId}`, { headers: { accept: "text/html" } })).text();
+    expect(pageHtml).toContain('data-auto-approve="0"');
+    expect(pageHtml).toContain("Set up Galaxy A56");
+    expect(pageHtml).toContain("Signed in as already@example.com");
+    expect(pageHtml).toContain("link-approve-btn");
+    expect(pageHtml).not.toContain("link-check-code");
+  });
+
   it("auto-approves a same-device new-account link and stores the uploaded bundle server-side", async () => {
     const b = new TestBrowser();
-    await b.signInWithEmail("newphone@example.com");
 
     const idBytes = randomBytes(16);
     const linkId = base32(idBytes);
@@ -425,6 +455,10 @@ describe("same-device links, return allowlist, /app/return and assetlinks.json",
         })
       ).status,
     ).toBe(201);
+
+    // The person signs in after the device asked, as the app's flow has it.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await b.signInWithEmail("newphone@example.com");
 
     const pageHtml = await (await b.fetch(`/link/${linkId}`, { headers: { accept: "text/html" } })).text();
     expect(pageHtml).toContain('data-auto-approve="1"');

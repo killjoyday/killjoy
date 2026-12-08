@@ -20,6 +20,7 @@ import {
 import { clearDevOutbox, listDevOutbox } from "./email";
 import {
   confirmEmailLinkToken,
+  emailBrowserToken,
   inspectEmailLinkToken,
   startEmailChange,
   startEmailSignIn,
@@ -363,6 +364,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           checkCode: isOtherDevice ? checkCodeForLink(link) : null,
           user,
           bundle,
+          sessionCreatedAt: active.session.created_at,
         }),
         link ? 200 : 404,
         cspHeader,
@@ -378,8 +380,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     await enforceRateLimit(env.RL_SIGNIN_START, "signin", ip, periods.signinStart, "too many sign-in attempts");
     const fields = await readFormOrJson(request);
     const nextUrl = sanitizeNextUrl(fields.next, "/account");
+    // The emailed link will work only in this browser.
+    const browser = emailBrowserToken(request);
     try {
-      await startEmailSignIn(env, config, url.origin, fields.email ?? "", nextUrl);
+      await startEmailSignIn(env, config, url.origin, fields.email ?? "", nextUrl, browser.token);
     } catch (err) {
       if (acceptsHtml(request) && err instanceof HttpError && err.code !== "server_error") {
         return htmlResponse(
@@ -390,12 +394,20 @@ async function route(request: Request, env: Env): Promise<Response> {
       throw err;
     }
     if (acceptsHtml(request)) {
-      return htmlResponse(renderSignInPage({ config, nextUrl, emailSentTo: (fields.email ?? "").trim().toLowerCase() }));
+      return htmlResponse(
+        renderSignInPage({ config, nextUrl, emailSentTo: (fields.email ?? "").trim().toLowerCase() }),
+        200,
+        { "set-cookie": browser.setCookie },
+      );
     }
-    return jsonResponse({
-      sent: true,
-      message: "We sent a 6-digit sign-in code to your email address. It expires in 10 minutes.",
-    });
+    return jsonResponse(
+      {
+        sent: true,
+        message: "We sent a 6-digit sign-in code to your email address. It expires in 10 minutes.",
+      },
+      200,
+      { "set-cookie": browser.setCookie },
+    );
   }
 
   if (method === "POST" && url.pathname === "/auth/email/verify") {
@@ -431,12 +443,13 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (method === "GET" && url.pathname === "/auth/email") {
     const token = url.searchParams.get("token") ?? "";
     const active = await loadSession(request, env.DB);
-    const info = await inspectEmailLinkToken(env.DB, token);
+    const info = await inspectEmailLinkToken(env.DB, request, token);
     return attachRefreshedCookie(
       htmlResponse(
         renderEmailConfirmPage({
           token,
           purpose: info?.purpose ?? null,
+          usableHere: info?.usableHere ?? false,
           signedIn: active !== null,
         }),
         info ? 200 : 400,

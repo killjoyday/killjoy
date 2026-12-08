@@ -141,6 +141,40 @@ describe("email code sign-in and email change", () => {
     expect(p2.status).toBe(400);
   });
 
+  it("honours an emailed sign-in link only in the browser that asked for it", async () => {
+    const asker = new TestBrowser();
+    await asker.fetch("/auth/email/start", { method: "POST", json: { email: "erin@example.com" } });
+    expect(asker.cookies.has("__Host-killjoy_email")).toBe(true);
+    const outbox = (await (await asker.fetch("/__dev/outbox")).json()) as {
+      messages: Array<{ text_body: string }>;
+    };
+    const token = new URL(outbox.messages[0]!.text_body.match(/https?:\/\/\S+/)![0]!).searchParams.get("token")!;
+
+    // Someone else's browser, sent the link: no button, and the confirm is refused.
+    const other = new TestBrowser();
+    const page = await other.fetch(`/auth/email?token=${encodeURIComponent(token)}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Finish signing in where you started");
+    expect(html).not.toContain("/auth/email/confirm");
+    const refused = await other.fetch("/auth/email/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+    });
+    expect(refused.status).toBe(403);
+    expect(other.cookies.has("__Host-killjoy_session")).toBe(false);
+
+    // The refusal did not use the link up: it still works where it was asked for.
+    const ok = await asker.fetch("/auth/email/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }).toString(),
+    });
+    expect(ok.status).toBe(303);
+    expect(asker.cookies.has("__Host-killjoy_session")).toBe(true);
+  });
+
   it("proves the new email before dropping the old one on email change", async () => {
     const b = new TestBrowser();
     await b.signInWithEmail("old@example.com");
