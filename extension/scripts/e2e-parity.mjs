@@ -506,7 +506,7 @@ async function main() {
         "Activity screen to render real events",
         15_000
       );
-      await appPage.getByLabel("Source", { exact: true }).selectOption("rules");
+      await appPage.getByRole("combobox", { name: "Source", exact: true }).selectOption("rules");
       await waitForCondition(
         async () => {
           const text = (await appPage.locator(".log").textContent()) ?? "";
