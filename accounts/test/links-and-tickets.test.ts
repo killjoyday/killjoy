@@ -72,7 +72,8 @@ describe("device links and signup tickets", () => {
     const pageHtml = await (await b.fetch(`/link/${linkId}`)).text();
     expect(pageHtml).toContain(expectedCode);
     expect(pageHtml).toContain("ThinkPad");
-    expect(pageHtml).toContain("Never approve a link someone else sent you");
+    expect(pageHtml).toContain("This code must match the one shown on ThinkPad");
+    expect(pageHtml).not.toContain("recovery bundle");
 
     // Client polling before answer gets 404
     const earlyPoll = await b.fetch(`/v1/links/${linkId}/answer`);
@@ -251,8 +252,9 @@ describe("a join by a sign-in with no account", () => {
     });
     const page = await (await b.fetch(`/link/${deviceId}`, { headers: { accept: "text/html" } })).text();
     expect(page).toContain('data-link-purpose="attach"');
-    expect(page).toContain("Approving makes a new one on Phone");
+    expect(page).toContain("starts a new one on Phone");
     expect(page).toContain('id="link-approve-btn"');
+    expect(page).not.toContain("recovery bundle");
 
     // The page answers with an offer; the device then sends its bundle, as on an attach.
     const offer = sealLinkAnswer(keys.publicKeyB64, deviceId, JSON.stringify({ attach: { key: keys.publicKeyB64 } }));
@@ -267,7 +269,251 @@ describe("a join by a sign-in with no account", () => {
       json: { id: appId, key: keys.publicKeyB64, name: "Browser", kind: "app", purpose: "join" },
     });
     const appPage = await (await b.fetch(`/link/${appId}`, { headers: { accept: "text/html" } })).text();
-    expect(appPage).toContain("can only join one");
+    expect(appPage).toContain("can only join an existing one");
     expect(appPage).not.toContain('id="link-approve-btn"');
+  });
+});
+
+describe("same-device links, return allowlist, /app/return and assetlinks.json", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  it("enforces the return allowlist on POST /v1/links", async () => {
+    const b = new TestBrowser();
+    const keys = EncKeyPair.generate();
+
+    const allowed = [
+      "https://accounts.killjoy.day/app/return",
+      "http://127.0.0.1:43123/account/return",
+      "http://127.0.0.1:9000/",
+      "https://app.killjoy.day/",
+      "https://app.killjoy.day/sign-in/return",
+      "tab",
+    ];
+    for (const ret of allowed) {
+      const id = base32(randomBytes(16));
+      const res = await b.fetch("/v1/links", {
+        method: "POST",
+        omitOrigin: true,
+        json: { id, key: keys.publicKeyB64, name: "Phone", kind: "device", purpose: "join", return: ret },
+      });
+      expect(res.status, `expected allowed return: ${ret}`).toBe(201);
+    }
+
+    const rejected: unknown[] = [
+      "",
+      123,
+      "https://evil.example/return",
+      "https://app.killjoy.day.evil.com/return",
+      "http://app.killjoy.day/return",
+      "https://app.killjoy.day:8443/return",
+      "https://accounts.killjoy.day/other",
+      "https://accounts.killjoy.day/app/return?foo=bar",
+      "https://accounts.killjoy.day/app/return#frag",
+      "http://accounts.killjoy.day/app/return",
+      "http://127.0.0.1/no-port",
+      "https://127.0.0.1:43123/tls",
+      "http://localhost:43123/localhost",
+      "http://[::1]:43123/ipv6",
+      "http://user:pass@127.0.0.1:43123/creds",
+      "http://127.0.0.1:43123/frag#hash",
+      "javascript:alert(1)",
+    ];
+    for (const ret of rejected) {
+      const id = base32(randomBytes(16));
+      const res = await b.fetch("/v1/links", {
+        method: "POST",
+        omitOrigin: true,
+        json: { id, key: keys.publicKeyB64, name: "Phone", kind: "device", purpose: "join", return: ret },
+      });
+      expect(res.status, `expected rejected return: ${String(ret)}`).toBe(400);
+    }
+  });
+
+  it("gates GET /v1/links/{id}/answer behind a hashed single-use code on same-device links", async () => {
+    const b = new TestBrowser();
+    await b.signInWithEmail("samedevice@example.com");
+    const sample = makeSampleBundle();
+    await b.fetch("/api/bundle", { method: "PUT", json: { mode: "service", bundle: sample } });
+
+    const idBytes = randomBytes(16);
+    const linkId = base32(idBytes);
+    const deviceKeys = EncKeyPair.generate();
+    const createRes = await b.fetch("/v1/links", {
+      method: "POST",
+      omitOrigin: true,
+      json: {
+        id: linkId,
+        key: deviceKeys.publicKeyB64,
+        name: "Galaxy A56",
+        kind: "device",
+        purpose: "join",
+        return: "https://accounts.killjoy.day/app/return",
+      },
+    });
+    expect(createRes.status).toBe(201);
+
+    // Same-device /link/{id} has no check code and asks once naming the device.
+    const pageHtml = await (await b.fetch(`/link/${linkId}`, { headers: { accept: "text/html" } })).text();
+    expect(pageHtml).toContain("Add Galaxy A56 to your Killjoy account?");
+    expect(pageHtml).not.toContain("link-check-code");
+    expect(pageHtml).not.toContain("Check code");
+    expect(pageHtml).toContain('data-return-to="https://accounts.killjoy.day/app/return"');
+
+    // Before approval: 404.
+    const before = await b.fetch(`/v1/links/${linkId}/answer`);
+    expect(before.status).toBe(404);
+    const beforeBody = await before.json();
+
+    // Approve: PUT /answer returns a one-time code >= 128 bits, stored hashed in D1.
+    const box = sealLinkAnswer(deviceKeys.publicKeyB64, linkId, JSON.stringify(sample));
+    const putRes = await b.fetch(`/v1/links/${linkId}/answer`, { method: "PUT", json: { box } });
+    expect(putRes.status).toBe(201);
+    const { code } = (await putRes.json()) as { code: string };
+    expect(code).toBeTruthy();
+    expect(fromB64(code).byteLength).toBeGreaterThanOrEqual(16);
+
+    const row = await env.DB.prepare("SELECT code_hash, code_used_at FROM links WHERE id = ?")
+      .bind(linkId)
+      .first<{ code_hash: string; code_used_at: number | null }>();
+    expect(row?.code_hash).toBeTruthy();
+    expect(row?.code_hash).not.toContain(code);
+    expect(row?.code_used_at).toBeNull();
+
+    // Missing or wrong code gets the exact same not_found response as before approval.
+    const noCode = await b.fetch(`/v1/links/${linkId}/answer`);
+    expect(noCode.status).toBe(404);
+    expect(await noCode.json()).toEqual(beforeBody);
+
+    const wrongCode = await b.fetch(`/v1/links/${linkId}/answer?code=wrong-code`);
+    expect(wrongCode.status).toBe(404);
+    expect(await wrongCode.json()).toEqual(beforeBody);
+
+    // Correct code releases the sealed box once.
+    const ok = await b.fetch(`/v1/links/${linkId}/answer?code=${encodeURIComponent(code)}`);
+    expect(ok.status).toBe(200);
+    const { box: gotBox } = (await ok.json()) as { box: string };
+    expect(gotBox).toBe(box);
+
+    // Reusing the same code gets not_found (single use).
+    const replay = await b.fetch(`/v1/links/${linkId}/answer?code=${encodeURIComponent(code)}`);
+    expect(replay.status).toBe(404);
+    expect(await replay.json()).toEqual(beforeBody);
+  });
+
+  it("auto-approves a same-device new-account link and stores the uploaded bundle server-side", async () => {
+    const b = new TestBrowser();
+    await b.signInWithEmail("newphone@example.com");
+
+    const idBytes = randomBytes(16);
+    const linkId = base32(idBytes);
+    const deviceKeys = EncKeyPair.generate();
+    expect(
+      (
+        await b.fetch("/v1/links", {
+          method: "POST",
+          omitOrigin: true,
+          json: {
+            id: linkId,
+            key: deviceKeys.publicKeyB64,
+            name: "Galaxy A56",
+            kind: "device",
+            purpose: "join",
+            return: "https://accounts.killjoy.day/app/return",
+          },
+        })
+      ).status,
+    ).toBe(201);
+
+    const pageHtml = await (await b.fetch(`/link/${linkId}`, { headers: { accept: "text/html" } })).text();
+    expect(pageHtml).toContain('data-auto-approve="1"');
+    expect(pageHtml).toContain("Setting up Galaxy A56");
+    expect(pageHtml).not.toContain("link-check-code");
+    expect(pageHtml).not.toContain("How should");
+
+    // Simulate the page auto-approving with an attach_key so it can redirect immediately.
+    const { ticket } = (await (await b.fetch("/api/tickets", { method: "POST", json: {} })).json()) as {
+      ticket: string;
+    };
+    const pageKeys = EncKeyPair.generate();
+    const answerBox = sealLinkAnswer(
+      deviceKeys.publicKeyB64,
+      linkId,
+      JSON.stringify({ attach: { key: pageKeys.publicKeyB64, signup_ticket: ticket } }),
+    );
+    const putAns = await b.fetch(`/v1/links/${linkId}/answer`, {
+      method: "PUT",
+      json: { box: answerBox, attach_key: b64(pageKeys.toBytes()) },
+    });
+    expect(putAns.status).toBe(201);
+    const { code } = (await putAns.json()) as { code: string };
+
+    // Uploading bundle before the device redeems the return code is refused.
+    const sample = makeSampleBundle();
+    const bundleBox = b64(
+      hpkeSeal(pageKeys.publicKey, LINK_BUNDLE_CONTEXT, idBytes, utf8(JSON.stringify(sample))),
+    );
+    expect(
+      (await b.fetch(`/v1/links/${linkId}/bundle`, { method: "PUT", omitOrigin: true, json: { box: bundleBox } }))
+        .status,
+    ).toBe(409);
+
+    // Device redeems code, gets attach answer, then uploads bundle.
+    const ans = await b.fetch(`/v1/links/${linkId}/answer?code=${encodeURIComponent(code)}`);
+    expect(ans.status).toBe(200);
+
+    // A bogus ciphertext fails without poisoning the bundle slot.
+    expect(
+      (
+        await b.fetch(`/v1/links/${linkId}/bundle`, {
+          method: "PUT",
+          omitOrigin: true,
+          json: { box: b64(randomBytes(80)) },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Valid bundle succeeds and is stored for the user in service mode.
+    expect(
+      (await b.fetch(`/v1/links/${linkId}/bundle`, { method: "PUT", omitOrigin: true, json: { box: bundleBox } }))
+        .status,
+    ).toBe(201);
+
+    const stored = (await (await b.fetch("/api/bundle")).json()) as { mode: string; bundle: typeof sample };
+    expect(stored.mode).toBe("service");
+    expect(stored.bundle).toEqual(sample);
+  });
+
+  it("serves /app/return and /link/{id}/done without ever echoing the code, and serves assetlinks.json", async () => {
+    const b = new TestBrowser();
+    const secretCode = "SUPER_SECRET_ONE_TIME_CODE_12345";
+    const appReturn = await b.fetch(`/app/return?link=aaaaaaaaaaaaaaaaaaaaaaaaaa&code=${secretCode}`);
+    expect(appReturn.status).toBe(200);
+    const appReturnHtml = await appReturn.text();
+    expect(appReturnHtml).toContain("Go back to the Killjoy app");
+    expect(appReturnHtml).not.toContain(secretCode);
+
+    const done = await b.fetch("/link/aaaaaaaaaaaaaaaaaaaaaaaaaa/done");
+    expect(done.status).toBe(200);
+    const doneHtml = await done.text();
+    expect(doneHtml).toContain("close this tab");
+    expect(doneHtml).not.toContain(secretCode);
+
+    const assetLinksRes = await b.fetch("/.well-known/assetlinks.json");
+    expect(assetLinksRes.status).toBe(200);
+    expect(assetLinksRes.headers.get("content-type")).toContain("application/json");
+    const statements = (await assetLinksRes.json()) as Array<{
+      relation: string[];
+      target: { namespace: string; package_name: string; sha256_cert_fingerprints: string[] };
+    }>;
+    expect(statements).toHaveLength(1);
+    expect(statements[0]!.relation).toEqual(["delegate_permission/common.handle_all_urls"]);
+    expect(statements[0]!.target.namespace).toBe("android_app");
+    expect(statements[0]!.target.package_name).toBe("day.killjoy");
+    expect(statements[0]!.target.sha256_cert_fingerprints).toContain(
+      "39:63:BC:E4:E9:0D:57:9B:CB:8D:F8:E9:9C:35:84:29:51:55:D2:60:EB:6F:58:C5:9E:B4:F3:36:70:C3:0A:01",
+    );
+    expect(statements[0]!.target.sha256_cert_fingerprints.length).toBeGreaterThanOrEqual(2);
   });
 });

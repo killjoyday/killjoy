@@ -57,7 +57,9 @@ import {
 import { handleOAuthCallback, startOAuth, type OAuthProvider } from "./oauth";
 import {
   renderAccountPage,
+  renderAppReturnPage,
   renderEmailConfirmPage,
+  renderLinkDonePage,
   renderLinkPage,
   renderSignInPage,
 } from "./pages";
@@ -162,6 +164,29 @@ async function route(request: Request, env: Env): Promise<Response> {
       }),
     );
   }
+  if (method === "GET" && url.pathname === "/.well-known/assetlinks.json") {
+    const statements =
+      config.androidApp.sha256CertFingerprints.length > 0
+        ? [
+            {
+              relation: ["delegate_permission/common.handle_all_urls"],
+              target: {
+                namespace: "android_app",
+                package_name: config.androidApp.packageName,
+                sha256_cert_fingerprints: config.androidApp.sha256CertFingerprints,
+              },
+            },
+          ]
+        : [];
+    return applySecurityHeaders(
+      new Response(JSON.stringify(statements, null, 2), {
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=300",
+        },
+      }),
+    );
+  }
 
   // --- Dev/test-only email outbox -------------------------------------------
 
@@ -204,7 +229,10 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (parts.length === 2 && method === "POST") {
       await enforceRateLimit(env.RL_LINK_WRITE, "link", ip, periods.linkWrite, "too many link requests");
       const body = await readJsonObject(request, 8 * 1024);
-      const created = await createLink(env.DB, body);
+      const created = await createLink(env.DB, body, {
+        requestOrigin: url.origin,
+        allowRequestOriginAppReturn: config.devEmailOutbox,
+      });
       return withCors(
         jsonResponse(
           { id: created.id, url: `${url.origin}/link/${created.id}`, expires_at: created.expiresAt },
@@ -214,14 +242,14 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
 
     if (parts.length === 4 && parts[3] === "answer" && method === "GET") {
-      const box = await getLinkAnswer(env.DB, parts[2]!);
+      const box = await getLinkAnswer(env.DB, parts[2]!, url.searchParams.get("code"));
       return withCors(jsonResponse({ box }));
     }
 
     if (parts.length === 4 && parts[3] === "bundle" && method === "PUT") {
       await enforceRateLimit(env.RL_LINK_WRITE, "link", ip, periods.linkWrite, "too many link requests");
       const body = await readJsonObject(request, 32 * 1024);
-      const status = await putLinkBundle(env.DB, parts[2]!, body);
+      const status = await putLinkBundle(env, parts[2]!, body);
       return withCors(jsonResponse({}, status));
     }
 
@@ -231,8 +259,11 @@ async function route(request: Request, env: Env): Promise<Response> {
       await enforceRateLimit(env.RL_LINK_WRITE, "link", ip, periods.linkWrite, "too many link requests");
       const active = await requireSession(request, env.DB);
       const body = await readJsonObject(request, 32 * 1024);
-      const status = await putLinkAnswer(env.DB, parts[2]!, active.session.user_id, body);
-      return attachRefreshedCookie(jsonResponse({}, status), active.refreshedCookie);
+      const result = await putLinkAnswer(env, parts[2]!, active.session.user_id, body);
+      return attachRefreshedCookie(
+        jsonResponse(result.code ? { code: result.code } : {}, result.status),
+        active.refreshedCookie,
+      );
     }
 
     if (parts.length === 4 && parts[3] === "bundle" && method === "GET") {
@@ -290,6 +321,17 @@ async function route(request: Request, env: Env): Promise<Response> {
     );
   }
 
+  if (method === "GET" && url.pathname === "/app/return") {
+    // Fallback page when Android does not intercept the App Link (e.g., app not installed).
+    // Never read or echo query parameters so the one-time return code never appears in HTML.
+    return htmlResponse(renderAppReturnPage());
+  }
+
+  if (method === "GET" && parts.length === 3 && parts[0] === "link" && parts[2] === "done") {
+    // Landing page for browser-extension `return: "tab"` links (code is in the URL fragment).
+    return htmlResponse(renderLinkDonePage());
+  }
+
   if (method === "GET" && parts.length === 2 && parts[0] === "link") {
     let validId: string | null = null;
     try {
@@ -307,24 +349,20 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!user) return redirectResponse("/", 302, [clearSessionCookie()]);
 
     const link = validId ? await getLink(env.DB, validId) : null;
-    const [bundle, passkeys] = await Promise.all([
-      getBundle(env.DB, user.id),
-      listPasskeys(env.DB, user.id),
-    ]);
-    const prfPasskeys = passkeys.filter((p) => p.prf_supported === 1);
+    const bundle = await getBundle(env.DB, user.id);
     const cspHeader =
       link?.kind === "agent"
         ? { "content-security-policy": buildCsp(await relayConnectOrigins(env, config, user.id, bundle)) }
         : undefined;
+    const isOtherDevice = link !== null && link.kind !== "agent" && link.return_to === null;
 
     return attachRefreshedCookie(
       htmlResponse(
         renderLinkPage({
           link,
-          checkCode: link && link.kind !== "agent" ? checkCodeForLink(link) : null,
+          checkCode: isOtherDevice ? checkCodeForLink(link) : null,
           user,
           bundle,
-          prfPasskeys,
         }),
         link ? 200 : 404,
         cspHeader,
@@ -356,7 +394,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
     return jsonResponse({
       sent: true,
-      message: "We sent a 6-digit code to your email address. It expires in 10 minutes.",
+      message: "We sent a 6-digit sign-in code to your email address. It expires in 10 minutes.",
     });
   }
 

@@ -5,7 +5,23 @@
 // (identical retries return 200; a different value returns 409 conflict).
 
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { CLIENT_ID_RE, LINK_ID_RE, base32, computeCheckCode, sha256, tryFromB64, tryFromBase32 } from "./crypto";
+import { storeUserBundle } from "./bundles";
+import {
+  CLIENT_ID_RE,
+  LINK_ID_RE,
+  base32,
+  computeCheckCode,
+  decryptAttachKeyAtRest,
+  encryptAttachKeyAtRest,
+  hashLinkCode,
+  openLinkBundleBox,
+  parseBundleV1,
+  randomToken,
+  sha256,
+  timingSafeEqualString,
+  tryFromB64,
+  tryFromBase32,
+} from "./crypto";
 import type { LinkRow } from "./db";
 import { HttpError } from "./http";
 
@@ -15,7 +31,9 @@ export const MIN_LINK_BOX_BYTES = 48;
 export const MAX_LINK_BOX_BYTES = 16 * 1024;
 const MAX_NAME_LENGTH = 128;
 const MAX_HOST_LENGTH = 255;
+const MAX_RETURN_LENGTH = 512;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const ACCOUNTS_APP_RETURN_URL = "https://accounts.killjoy.day/app/return";
 
 export interface CreateLinkInput {
   id: string;
@@ -23,6 +41,12 @@ export interface CreateLinkInput {
   name: string;
   kind: "device" | "app";
   purpose: "join" | "attach";
+  return?: string;
+}
+
+export interface LinkReturnOptions {
+  requestOrigin?: string;
+  allowRequestOriginAppReturn?: boolean;
 }
 
 export interface CreateAgentLinkInput {
@@ -67,9 +91,72 @@ function validateBox(raw: unknown): string {
   return raw;
 }
 
+export function validateLinkReturn(raw: unknown, opts: LinkReturnOptions = {}): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_RETURN_LENGTH || CONTROL_CHARS_RE.test(raw)) {
+    throw new HttpError("bad_request", "return address is not allowed");
+  }
+  if (raw === "tab") return "tab";
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError("bad_request", "return address is not allowed");
+  }
+  if (parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") {
+    throw new HttpError("bad_request", "return address is not allowed");
+  }
+
+  // 1. Android verified App Link on accounts.killjoy.day (exact path, no query).
+  if (
+    parsed.protocol === "https:" &&
+    parsed.hostname === "accounts.killjoy.day" &&
+    parsed.port === "" &&
+    parsed.pathname === "/app/return" &&
+    parsed.search === ""
+  ) {
+    return ACCOUNTS_APP_RETURN_URL;
+  }
+
+  // Dev/test-only: allow the current test Worker's own /app/return origin.
+  if (
+    opts.allowRequestOriginAppReturn &&
+    opts.requestOrigin &&
+    parsed.origin === opts.requestOrigin &&
+    parsed.pathname === "/app/return" &&
+    parsed.search === ""
+  ) {
+    return `${opts.requestOrigin}/app/return`;
+  }
+
+  // 2. Desktop loopback: http://127.0.0.1:<port>/<path>
+  if (
+    parsed.protocol === "http:" &&
+    parsed.hostname === "127.0.0.1" &&
+    parsed.port !== "" &&
+    parsed.pathname.startsWith("/")
+  ) {
+    return parsed.toString();
+  }
+
+  // 3. Web app: https://app.killjoy.day/<path>
+  if (
+    parsed.protocol === "https:" &&
+    parsed.hostname === "app.killjoy.day" &&
+    parsed.port === "" &&
+    parsed.pathname.startsWith("/")
+  ) {
+    return parsed.toString();
+  }
+
+  throw new HttpError("bad_request", "return address is not allowed");
+}
+
 export async function createLink(
   db: D1Database,
   body: Record<string, unknown>,
+  opts: LinkReturnOptions = {},
   now = Date.now(),
 ): Promise<{ status: 200 | 201; id: string; expiresAt: number }> {
   const { id } = validateLinkId(body.id);
@@ -86,6 +173,7 @@ export async function createLink(
   if (body.purpose !== "join" && body.purpose !== "attach") {
     throw new HttpError("bad_request", 'purpose must be "join" or "attach"');
   }
+  const returnTo = validateLinkReturn(body.return, opts);
 
   const name = body.name.trim();
   const existing = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
@@ -95,7 +183,8 @@ export async function createLink(
     existing.kind === body.kind &&
     existing.device_key === body.key &&
     existing.name === name &&
-    existing.purpose === body.purpose
+    existing.purpose === body.purpose &&
+    existing.return_to === returnTo
   ) {
     return { status: 200, id, expiresAt: existing.expires_at };
   }
@@ -110,10 +199,10 @@ export async function createLink(
   try {
     await db
       .prepare(
-        `INSERT INTO links (id, device_key, name, kind, purpose, user_id, answer_box, bundle_box, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
+        `INSERT INTO links (id, device_key, name, kind, purpose, user_id, answer_box, bundle_box, return_to, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
       )
-      .bind(id, body.key, name, body.kind, body.purpose, now, expiresAt)
+      .bind(id, body.key, name, body.kind, body.purpose, returnTo, now, expiresAt)
       .run();
   } catch {
     // Handle concurrent creation race cleanly.
@@ -124,7 +213,8 @@ export async function createLink(
       raced.device_key === body.key &&
       raced.name === name &&
       raced.kind === body.kind &&
-      raced.purpose === body.purpose
+      raced.purpose === body.purpose &&
+      raced.return_to === returnTo
     ) {
       return { status: 200, id, expiresAt: raced.expires_at };
     }
@@ -254,67 +344,144 @@ export async function createAgentLink(
 }
 
 export async function putLinkAnswer(
-  db: D1Database,
+  env: Env,
   rawId: string,
   userId: string,
   body: Record<string, unknown>,
   now = Date.now(),
-): Promise<200 | 201> {
+): Promise<{ status: 200 | 201; code?: string }> {
   const { id } = validateLinkId(rawId);
   const box = validateBox(body.box);
 
-  const link = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+  const link = await env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
   if (!link || link.expires_at <= now) {
     throw new HttpError("not_found", "link not found or expired");
   }
 
+  const isSameDevice = link.kind !== "agent" && link.return_to !== null;
+  let attachKeyEnc: string | null = null;
+  if (body.attach_key !== undefined && body.attach_key !== null) {
+    if (!isSameDevice) {
+      throw new HttpError("bad_request", "attach_key is only valid on same-device links");
+    }
+    if (typeof body.attach_key !== "string" || tryFromB64(body.attach_key)?.byteLength !== 32) {
+      throw new HttpError("bad_request", "attach_key must be a 32-byte base64url X25519 secret key");
+    }
+    attachKeyEnc = await encryptAttachKeyAtRest(env.BUNDLE_KEY, id, userId, body.attach_key);
+  }
+
   if (link.answer_box !== null) {
-    if (link.answer_box === box && link.user_id === userId) return 200;
+    if (link.answer_box === box && link.user_id === userId) {
+      if (isSameDevice) {
+        if (link.code_used_at !== null) {
+          throw new HttpError("conflict", "link answer has already been collected");
+        }
+        const code = randomToken(24);
+        const codeHash = hashLinkCode(id, code);
+        const updated = await env.DB.prepare(
+          "UPDATE links SET code_hash = ? WHERE id = ? AND user_id = ? AND code_used_at IS NULL AND expires_at > ?",
+        )
+          .bind(codeHash, id, userId, now)
+          .run();
+        if ((updated.meta.changes ?? 0) !== 1) {
+          throw new HttpError("conflict", "link answer has already been collected");
+        }
+        return { status: 200, code };
+      }
+      return { status: 200 };
+    }
     throw new HttpError("conflict", "link answer has already been written");
   }
 
-  const res = await db
-    .prepare(
-      "UPDATE links SET answer_box = ?, user_id = ? WHERE id = ? AND answer_box IS NULL AND expires_at > ?",
-    )
-    .bind(box, userId, id, now)
+  const code = isSameDevice ? randomToken(24) : undefined;
+  const codeHash = code ? hashLinkCode(id, code) : null;
+
+  const res = await env.DB.prepare(
+    `UPDATE links
+     SET answer_box = ?, user_id = ?, code_hash = ?, code_used_at = NULL, attach_key_enc = ?
+     WHERE id = ? AND answer_box IS NULL AND expires_at > ?`,
+  )
+    .bind(box, userId, codeHash, attachKeyEnc, id, now)
     .run();
 
   if ((res.meta.changes ?? 0) !== 1) {
-    const again = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+    const again = await env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
     if (again && again.expires_at > now && again.answer_box === box && again.user_id === userId) {
-      return 200;
+      if (isSameDevice) {
+        if (again.code_used_at !== null) {
+          throw new HttpError("conflict", "link answer has already been collected");
+        }
+        const retryCode = randomToken(24);
+        const retryHash = hashLinkCode(id, retryCode);
+        const updated = await env.DB.prepare(
+          "UPDATE links SET code_hash = ? WHERE id = ? AND user_id = ? AND code_used_at IS NULL AND expires_at > ?",
+        )
+          .bind(retryHash, id, userId, now)
+          .run();
+        if ((updated.meta.changes ?? 0) !== 1) {
+          throw new HttpError("conflict", "link answer has already been collected");
+        }
+        return { status: 200, code: retryCode };
+      }
+      return { status: 200 };
     }
     throw new HttpError("conflict", "link answer has already been written");
   }
 
   if (link.kind === "agent" && link.client_id && link.app_host !== null) {
-    await db
-      .prepare(
-        `INSERT INTO connections (user_id, client_id, app_name, app_host, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, client_id) DO UPDATE SET
-           app_name = excluded.app_name,
-           app_host = excluded.app_host`,
-      )
+    await env.DB.prepare(
+      `INSERT INTO connections (user_id, client_id, app_name, app_host, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, client_id) DO UPDATE SET
+         app_name = excluded.app_name,
+         app_host = excluded.app_host`,
+    )
       .bind(userId, link.client_id, link.name, link.app_host, now)
       .run();
   }
 
-  return 201;
+  return code ? { status: 201, code } : { status: 201 };
 }
 
-export async function getLinkAnswer(db: D1Database, rawId: string, now = Date.now()): Promise<string> {
+export async function getLinkAnswer(
+  db: D1Database,
+  rawId: string,
+  rawCode: string | null = null,
+  now = Date.now(),
+): Promise<string> {
   const { id } = validateLinkId(rawId);
   const link = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
   if (!link || link.expires_at <= now || link.answer_box === null) {
     throw new HttpError("not_found", "nothing here yet");
   }
+
+  // Same-device links release their answer only once, to a request carrying
+  // the one-time return code. Anything else gets `not_found`, identical to an
+  // unanswered link.
+  if (link.kind !== "agent" && link.return_to !== null) {
+    if (
+      typeof rawCode !== "string" ||
+      rawCode.length === 0 ||
+      !link.code_hash ||
+      link.code_used_at !== null ||
+      !timingSafeEqualString(hashLinkCode(id, rawCode), link.code_hash)
+    ) {
+      throw new HttpError("not_found", "nothing here yet");
+    }
+    const claimed = await db
+      .prepare("UPDATE links SET code_used_at = ? WHERE id = ? AND code_used_at IS NULL AND expires_at > ?")
+      .bind(now, id, now)
+      .run();
+    if ((claimed.meta.changes ?? 0) !== 1) {
+      throw new HttpError("not_found", "nothing here yet");
+    }
+  }
+
   return link.answer_box;
 }
 
 export async function putLinkBundle(
-  db: D1Database,
+  env: Env,
   rawId: string,
   body: Record<string, unknown>,
   now = Date.now(),
@@ -322,7 +489,7 @@ export async function putLinkBundle(
   const { id } = validateLinkId(rawId);
   const box = validateBox(body.box);
 
-  const link = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+  const link = await env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
   if (!link || link.expires_at <= now) {
     throw new HttpError("not_found", "link not found or expired");
   }
@@ -340,13 +507,51 @@ export async function putLinkBundle(
     throw new HttpError("conflict", "link bundle has already been written");
   }
 
-  const res = await db
-    .prepare("UPDATE links SET bundle_box = ? WHERE id = ? AND bundle_box IS NULL AND expires_at > ?")
+  const isSameDevice = link.return_to !== null;
+  if (isSameDevice && link.code_used_at === null) {
+    throw new HttpError("conflict", "link answer has not been collected yet");
+  }
+
+  // Same-device attach/new-account: the browser redirected straight back to
+  // the device after approval, leaving the ephemeral attach secret encrypted
+  // under BUNDLE_KEY so the service can open and store the bundle here.
+  if (isSameDevice && link.attach_key_enc !== null && link.user_id !== null) {
+    const skB64 = await decryptAttachKeyAtRest(env.BUNDLE_KEY, id, link.user_id, link.attach_key_enc);
+    const skBytes = tryFromB64(skB64);
+    if (!skBytes || skBytes.byteLength !== 32) {
+      throw new HttpError("server_error", "corrupted attach key");
+    }
+    const bundleJson = openLinkBundleBox(skBytes, id, box);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bundleJson);
+    } catch {
+      throw new HttpError("bad_request", "bundle is not valid JSON");
+    }
+    const bundle = parseBundleV1(parsed);
+
+    const res = await env.DB.prepare(
+      "UPDATE links SET bundle_box = ?, attach_key_enc = NULL WHERE id = ? AND bundle_box IS NULL AND expires_at > ?",
+    )
+      .bind(box, id, now)
+      .run();
+    if ((res.meta.changes ?? 0) !== 1) {
+      const again = await env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+      if (again && again.expires_at > now && again.bundle_box === box) return 200;
+      throw new HttpError("conflict", "link bundle has already been written");
+    }
+    await storeUserBundle(env, link.user_id, { mode: "service", bundle }, now);
+    return 201;
+  }
+
+  const res = await env.DB.prepare(
+    "UPDATE links SET bundle_box = ? WHERE id = ? AND bundle_box IS NULL AND expires_at > ?",
+  )
     .bind(box, id, now)
     .run();
 
   if ((res.meta.changes ?? 0) !== 1) {
-    const again = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+    const again = await env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
     if (again && again.expires_at > now && again.bundle_box === box) return 200;
     throw new HttpError("conflict", "link bundle has already been written");
   }

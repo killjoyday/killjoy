@@ -6,6 +6,7 @@
 // - AES-256-GCM at-rest encryption for sign-in mode bundles (BUNDLE_KEY)
 // - Ed25519 signup ticket signing & verification (TICKET_SIGNING_KEY)
 
+import { hpkeOpen } from "../../sdk/ts/src/hpke.ts";
 import { type Bytes, b64, base32, concat, equalBytes, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 } from "./encoding.ts";
 import { HttpError } from "./http.ts";
 
@@ -19,8 +20,10 @@ export const PERSON_ID_RE = /^p_[a-z2-7]{26}$/;
 
 export const LINK_CHECK_CONTEXT = "killjoy/account/link/v1";
 export const LINK_BUNDLE_CONTEXT = "killjoy/account/bundle/v1";
+export const LINK_CODE_CONTEXT = "killjoy/link-code/v1";
 export const SIGNUP_TICKET_CONTEXT = "killjoy/signup/v1";
 export const AT_REST_BUNDLE_CONTEXT = "killjoy/account/at-rest/v1";
+export const AT_REST_ATTACH_KEY_CONTEXT = "killjoy/account/attach-key/v1";
 
 /** Decodes canonical base64url without padding, returning null on invalid input. */
 export function tryFromB64(value: string): Bytes | null {
@@ -132,6 +135,60 @@ export async function decryptBundleAtRest(
     return fromUtf8(plain);
   } catch {
     throw new HttpError("server_error", "could not decrypt stored bundle");
+  }
+}
+
+export function hashLinkCode(linkId: string, code: string): string {
+  return sha256B64(`${LINK_CODE_CONTEXT}\n${linkId}\n${code}`);
+}
+
+export async function encryptAttachKeyAtRest(
+  bundleKeyB64: string,
+  linkId: string,
+  userId: string,
+  secretKeyB64: string,
+): Promise<string> {
+  const key = await importBundleKey(bundleKeyB64);
+  const iv = randomBytes(12);
+  const aad = utf8(`${AT_REST_ATTACH_KEY_CONTEXT}\n${linkId}\n${userId}`);
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, utf8(secretKeyB64)),
+  );
+  return b64(concat(iv, ct));
+}
+
+export async function decryptAttachKeyAtRest(
+  bundleKeyB64: string,
+  linkId: string,
+  userId: string,
+  ciphertextB64: string,
+): Promise<string> {
+  const key = await importBundleKey(bundleKeyB64);
+  const bytes = tryFromB64(ciphertextB64);
+  if (!bytes || bytes.byteLength < 28) {
+    throw new HttpError("server_error", "stored attach key is corrupted");
+  }
+  const iv = bytes.slice(0, 12);
+  const ct = bytes.slice(12);
+  const aad = utf8(`${AT_REST_ATTACH_KEY_CONTEXT}\n${linkId}\n${userId}`);
+  try {
+    const plain = new Uint8Array(
+      await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, key, ct),
+    );
+    return fromUtf8(plain);
+  } catch {
+    throw new HttpError("server_error", "could not decrypt stored attach key");
+  }
+}
+
+export function openLinkBundleBox(secretKeyBytes: Uint8Array, linkId: string, boxB64: string): string {
+  const aad = tryFromBase32(linkId);
+  const box = tryFromB64(boxB64);
+  if (!aad || !box) throw new HttpError("bad_request", "invalid bundle box");
+  try {
+    return fromUtf8(hpkeOpen(secretKeyBytes, LINK_BUNDLE_CONTEXT, aad, box));
+  } catch {
+    throw new HttpError("bad_request", "could not open bundle box");
   }
 }
 
