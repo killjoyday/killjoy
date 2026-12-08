@@ -50,8 +50,8 @@ export function mappingEffectLines(mapping: Mapping, effect: MappingEffect | und
   for (const rule of effect.takes_out_of) {
     lines.push(
       rule.delay_ms > 0
-        ? `It would stop counting towards “${rule.name || 'an unnamed block'}” ${durationWords(rule.delay_ms)} after you accept, that block’s retirement delay.`
-        : `It would stop counting towards “${rule.name || 'an unnamed block'}” as soon as you accept.`,
+        ? `It would stop counting toward “${rule.name || 'an unnamed block'}” ${durationWords(rule.delay_ms)} after you accept (that block’s removal delay).`
+        : `It would stop counting toward “${rule.name || 'an unnamed block'}” as soon as you accept.`,
     );
   }
   if (effect.brings_under.length === 0 && effect.takes_out_of.length === 0) {
@@ -70,12 +70,12 @@ export function retirementTimingText(retired: RetireStarted, ruleLabel: string, 
     if (retired.at <= ctx.now + 5_000) {
       return `${ruleLabel} stopped applying at once.`;
     }
-    return `Retirement started for ${ruleLabel}: stops applying ${when(retired.at, ctx.zone, ctx.now)} (${relative(retired.at, ctx.now)}). You can cancel it until then.`;
+    return `Removal started for ${ruleLabel}: stops applying ${when(retired.at, ctx.zone, ctx.now)} (${relative(retired.at, ctx.now)}). You can cancel before then.`;
   }
   if (retired.at !== undefined && retired.needs_approval) {
-    return `Retirement started for ${ruleLabel}: stops applying ${when(retired.at, ctx.zone, ctx.now)} at the earliest, once its approver approves. You can cancel it until then.`;
+    return `Removal started for ${ruleLabel}: stops applying ${when(retired.at, ctx.zone, ctx.now)} at the earliest, once its approver approves. You can cancel before then.`;
   }
-  return `Retirement started for ${ruleLabel}: stops applying once its approver approves. You can cancel it until then.`;
+  return `Removal started for ${ruleLabel}: stops applying once its approver approves. You can cancel before then.`;
 }
 
 /** Plain-language sentences describing what accepting a proposal did. */
@@ -90,7 +90,7 @@ export function describeAcceptedProposal(
     const label = r.name || 'the new rule';
     if (r.kind === 'allow') {
       lines.push(
-        `Added allow “${label}”. It wins against each existing block once it has stood for that block’s retirement terms.`,
+        `Added allow “${label}”. It overrides each existing block after waiting out that block’s removal terms.`,
       );
     } else {
       lines.push(`Added block “${label}”. It applies at once.`);
@@ -107,7 +107,7 @@ export function describeAcceptedProposal(
     lines.push(
       m.op === 'add'
         ? `Put ${member} under ${label}. Blocks that now cover it apply at once.`
-        : `Took ${member} out of ${label}. It leaves each block once that block’s retirement delay has passed.`,
+        : `Took ${member} out of ${label}. It leaves each block once that block’s removal delay has passed.`,
     );
   }
   if (lines.length === 0) {

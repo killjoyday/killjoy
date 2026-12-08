@@ -19,7 +19,7 @@ describe('eventText', () => {
       'Tried to open: block on firefox, youtube.com (Video budget)',
     );
     expect(eventText(ev('core/mapping', { op: 'add', member: { domain: 'nebula.tv' }, label: { category: 'video' } }), ctx)).toBe('Added nebula.tv to Video');
-    expect(eventText(ev('core/retire', { rule: 'r_a' }), ctx)).toBe('Asked to retire Video budget');
+    expect(eventText(ev('core/retire', { rule: 'r_a' }), ctx)).toBe('Requested removal of Video budget');
   });
 
   it('shows the scalar fields of other types', () => {

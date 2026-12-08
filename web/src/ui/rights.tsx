@@ -24,25 +24,22 @@ export function DetailNote() {
   return (
     <p class="notice" role="note">
       {r.detail.length === 0 ? (
-        <>
-          This browser may not read what devices were used for, so time spent isn’t shown here. Rules and what is in
-          force still are.
-        </>
+        <>This browser doesn’t have permission to see screen time, so usage isn’t shown here. Your rules are still shown.</>
       ) : (
         <>
           {hidden.length > 0 && (
-            <>This browser may not read usage from {hidden.map((d) => d.name).join(', ')}, so its time isn’t counted here. </>
+            <>Screen time from {hidden.map((d) => d.name).join(', ')} isn’t included because this browser doesn’t have access to it. </>
           )}
-          Time on a device shows here once the device sends it: when what’s in front changes, or after an hour at most.
+          Screen time updates here once your devices sync — usually when you switch apps, or at least once an hour.
         </>
       )}{' '}
-      <a href={href('browser')}>What this browser may do</a>
+      <a href={href('browser')}>Browser permissions</a>
     </p>
   );
 }
 
 /**
- * Said on the Proposals screen: only a device's answer to a proposal
+ * Said on the Inbox screen: only a device's answer to a proposal
  * counts, so they are answered there, and which proposals this browser can
  * see at all.
  */
@@ -51,13 +48,10 @@ export function ProposalsNote() {
   if (!r) return null;
   return (
     <p class="notice" role="note">
-      Proposals are accepted or declined on a device: a device adds the rule with its own rights, and only a device’s
-      answer counts.{' '}
-      {r.readOthers
-        ? ''
-        : 'This browser may read only its own requests, so those from apps and agents aren’t listed here. '}
-      {!r.readState && 'It can’t read devices’ answers either, so a request may still be listed after one was answered. '}
-      <a href={href('browser')}>What this browser may do</a>
+      Requests can be reviewed here, but you’ll need to approve or decline them on one of your devices.{' '}
+      {r.readOthers ? '' : 'This browser only sees its own requests, not ones from other apps or agents. '}
+      {!r.readState && 'It also can’t see whether a device has already answered a request. '}
+      <a href={href('browser')}>Browser permissions</a>
     </p>
   );
 }
@@ -76,11 +70,11 @@ export function perDeviceGap(state: RuleState, short = false): string | null {
   const hidden = theirs.filter((d) => !r.detail.includes(d.id));
   if (!state.progress) {
     return short
-      ? 'progress not shown: this browser may not read the usage it counts'
-      : 'Each device counts this rule from its own usage. This browser may not read usage from any device it applies to, so its progress isn’t shown here.';
+      ? 'progress hidden (no usage access)'
+      : 'Each device counts this rule separately. This browser doesn’t have access to usage from those devices, so progress isn’t shown here.';
   }
   if (short || hidden.length === 0) return null;
-  return `Each device counts this rule from its own usage. This browser may not read usage from ${hidden.map((d) => d.name).join(', ')}, so ${hidden.length === 1 ? 'that device isn’t' : 'those devices aren’t'} listed.`;
+  return `Each device counts this rule separately. Usage from ${hidden.map((d) => d.name).join(', ')} isn’t accessible from this browser, so ${hidden.length === 1 ? 'that device isn’t' : 'those devices aren’t'} listed.`;
 }
 
 /** Said where rules are shown, when this browser can't read them. */
@@ -89,7 +83,7 @@ export function RulesNote() {
   if (!r || r.readRules) return null;
   return (
     <p class="notice" role="note">
-      This browser may not read the account’s rules, so none are shown. <a href={href('browser')}>What this browser may do</a>
+      This browser doesn’t have permission to view your rules. <a href={href('browser')}>Browser permissions</a>
     </p>
   );
 }
@@ -108,10 +102,10 @@ export function AddRuleNote({ rule, send }: { rule: Pick<NewRule, 'kind' | 'reti
       <p>{problem}</p>
       {propose ? (
         state === 'sent' ? (
-          <p>Sent. A device will ask whether to add it.</p>
+          <p>Request sent. Approve it on one of your devices to add this rule.</p>
         ) : (
           <>
-            <p>You can ask for it instead: a device shows the request, and the rule is added only if it’s accepted there.</p>
+            <p>You can send this as a request instead — approve it on one of your devices to add it.</p>
             <div class="row" style={{ marginTop: '8px' }}>
               <button
                 type="button"
@@ -132,7 +126,7 @@ export function AddRuleNote({ rule, send }: { rule: Pick<NewRule, 'kind' | 'reti
           </>
         )
       ) : (
-        <p>Add it on a device instead.</p>
+        <p>Add this rule from one of your devices instead.</p>
       )}
     </div>
   );

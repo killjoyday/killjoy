@@ -36,46 +36,49 @@ export interface Rights {
 
 export const rights = signal<Rights | null>(null);
 
-/** Why this page may not add a rule like this, or null if it may. */
+/** Why this page can't add a rule like this, or null if it can. */
 export function addProblem(rule: { kind: RuleKind; retire?: RetireTerms }): string | null {
   const r = rights.value;
   if (!r) return null;
-  if (!r.appendRules) return 'This browser may not change rules.';
-  if (rule.kind === 'allow') return r.addAllow ? null : 'This browser may not add allows.';
-  if (!r.addBlock) return 'This browser may not add blocks.';
+  if (!r.appendRules) return 'This browser can’t change rules directly.';
+  if (rule.kind === 'allow') return r.addAllow ? null : 'This browser can’t add allow rules directly.';
+  if (!r.addBlock) return 'This browser can’t add blocks directly.';
   const cap = r.addBlock.maxRetireMs;
   if (cap === null) return null;
-  const limit = `This browser may only add blocks that can be retired within ${durationWords(cap)}`;
+  const limit = `This browser can only add blocks with a removal delay of ${durationWords(cap)} or less`;
   const terms = rule.retire ?? {};
   const delay = terms.delay_ms ?? 0;
   if (delay > cap) return `${limit}; this one takes ${durationWords(delay)}.`;
-  if (terms.not_before !== undefined) return `${limit}, and not ones that can’t be retired before a set time.`;
-  if (terms.approver !== undefined) return `${limit}, and not ones that need someone’s approval to retire.`;
+  if (terms.not_before !== undefined) return `${limit}, and not blocks locked until a fixed date.`;
+  if (terms.approver !== undefined) return `${limit}, and not blocks that require someone else’s approval to remove.`;
   return null;
 }
 
-/** Why this page may not start or cancel a retirement, or null if it may. */
+/** Why this page can't start or cancel a removal, or null if it can. */
 export function retireProblem(): string | null {
   const r = rights.value;
   if (!r) return null;
-  if (!r.appendRules || !r.retire) return 'This browser may not retire rules.';
+  if (!r.appendRules || !r.retire) return 'This browser can’t remove rules directly.';
   return null;
 }
 
 /**
- * Why this page may not change a category, or null if it may: adding needs
+ * Why this page can't change a category, or null if it can: adding needs
  * the right to add blocks, taking out the right to add allows. With no `op`,
- * what it may not do of either.
+ * a short summary of what's restricted.
  */
 export function mapProblem(op?: 'add' | 'remove'): string | null {
   const r = rights.value;
   if (!r) return null;
-  if (!r.appendRules) return 'This browser may not change categories.';
-  const add = 'This browser may not add to categories: that needs the right to add blocks.';
-  const remove = 'This browser may not take things out of categories: that needs the right to add allows.';
+  if (!r.appendRules) return 'This browser can’t change categories directly.';
+  const add = 'This browser can’t add to categories directly.';
+  const remove = 'This browser can’t remove items from categories directly (that requires permission to loosen blocks).';
   if (op === 'add') return r.mapAdd ? null : add;
   if (op === 'remove') return r.mapRemove ? null : remove;
-  if (!r.mapAdd && !r.mapRemove) return 'This browser may not change categories: adding needs the right to add blocks, and taking out the right to add allows.';
+  if (!r.mapAdd && !r.mapRemove) return 'This browser can’t change categories directly.';
+  if (r.mapAdd && !r.mapRemove) {
+    return 'You can add apps and websites to categories here. Removing items requires approving a request on one of your devices.';
+  }
   return !r.mapAdd ? add : !r.mapRemove ? remove : null;
 }
 
@@ -88,7 +91,7 @@ export function mapCapNote(): string | null {
   if (!r || !r.mapAdd || !r.appendRules) return null;
   const cap = r.addBlock?.maxRetireMs;
   if (cap === null || cap === undefined) return null;
-  return `An addition from this browser counts only for blocks that can be retired within ${durationWords(cap)}; blocks with longer terms ignore it unless a device makes the same change.`;
+  return `Items added from this browser apply to blocks with a removal delay of ${durationWords(cap)} or less. For longer blocks, make the change on a device.`;
 }
 
 /**

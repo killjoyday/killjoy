@@ -2,6 +2,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ApiError } from '../api/client';
 import { duration } from '../lib/format';
+import { webApp } from '../state/store';
 
 let ids = 0;
 export function useId(prefix = 'f'): string {
@@ -31,14 +32,18 @@ export function ErrorState({ error, retry, what }: { error: ApiError; retry?: ()
     return (
       <div class="state" role="alert">
         <h2>Can’t load {what}</h2>
-        <p>The Killjoy service isn’t answering. This page will fill in again when it is back.</p>
+        <p>
+          {webApp.value
+            ? 'Can’t reach Killjoy right now. This page will update automatically once you’re back online.'
+            : 'The Killjoy service isn’t answering. This page will fill in again when it is back.'}
+        </p>
       </div>
     );
   }
   return (
     <div class="state" role="alert">
       <h2>Can’t load {what}</h2>
-      <p>The service said: {error.message}</p>
+      <p>{webApp.value ? error.message : `The service said: ${error.message}`}</p>
       {retry && (
         <div class="actions">
           <button class="button" onClick={retry}>

@@ -1,9 +1,10 @@
 // The web app around the dashboard's screens: joining the account, what this
-// browser may do, and what happens when its access ends.
+// browser can do, and what happens when its access ends.
 
 import { useEffect, useState } from 'preact/hooks';
 import { App, type Shell } from '../app';
 import { durationWords, list, relative, when } from '../lib/format';
+import { Mark } from '../mark.gen';
 import { type Rights, rights } from '../state/rights';
 import { devices, now } from '../state/store';
 import { Confirm } from '../ui/common';
@@ -13,8 +14,32 @@ import { grantOrderDisputes, lastHeard, online, phase, type Session } from '../a
 /** What we suggest a device grants this browser; see docs/web-app.md. */
 export const RECOMMENDED = '--kind app --read summary,rules,state,detail --rule-cap add-block:24h,retire --expires 30d';
 
-function message(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+const PRIVACY_URL = 'https://killjoy.day/privacy';
+
+function friendlyError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e);
+  if (/failed to fetch|networkerror|load failed|transport/i.test(raw)) {
+    return 'Check your internet connection and try again.';
+  }
+  return raw;
+}
+
+function CopyButton({ text, label = 'Copy', copiedLabel = 'Copied' }: { text: string; label?: string; copiedLabel?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      },
+      () => undefined,
+    );
+  };
+  return (
+    <button type="button" class="button small" onClick={copy}>
+      {copied ? copiedLabel : label}
+    </button>
+  );
 }
 
 /** The hash of the page's script, which pins everything else it loads. */
@@ -29,7 +54,7 @@ export function WebApp({ session }: { session: Session | null }) {
     return (
       <div class="full-state">
         <p class="loading" role="status">
-          Opening…
+          Loading…
         </p>
       </div>
     );
@@ -42,15 +67,15 @@ export function WebApp({ session }: { session: Session | null }) {
     case 'signing_in':
       return <SigningIn session={session} url={p.url} checkCode={p.checkCode} expiresAt={p.expiresAt} />;
     case 'revoked':
-      return <Ended session={session} title="This browser was removed from your account" text={p.message} />;
+      return <Ended session={session} title="This browser was disconnected" text={p.message} />;
     case 'failed':
-      return <Ended session={session} title="Something went wrong" text={p.message} retry />;
+      return <Ended session={session} title="Couldn’t connect" text={p.message} retry />;
     case 'joined':
       if (!p.ready) {
         return (
           <div class="full-state">
             <p class="loading" role="status">
-              Reading your account…
+              Loading your account…
             </p>
           </div>
         );
@@ -72,11 +97,11 @@ function Join({ session }: { session: Session }) {
         try {
           window.open(started.url, '_blank', 'noopener,noreferrer');
         } catch {
-          // Blocked popups still leave the clickable URL on the next screen.
+          // Blocked popups still leave the open button on the next screen.
         }
       }
     } catch (e) {
-      setError(`Couldn’t start sign-in: ${message(e)}`);
+      setError(`Couldn’t start sign-in. ${friendlyError(e)}`);
       setBusy(null);
     }
   };
@@ -86,21 +111,21 @@ function Join({ session }: { session: Session }) {
     try {
       await session.startPairing(relay);
     } catch (e) {
-      setError(`Couldn’t connect right now: ${message(e)}`);
+      setError(`Couldn’t get a pairing code. ${friendlyError(e)}`);
       setBusy(null);
     }
   };
   return (
     <div class="full-state">
       <div>
-        <h1>Killjoy in this browser</h1>
-        <p>See your account’s screen time and rules here, decrypted in this browser.</p>
-        <div class="row" style={{ marginTop: '16px' }}>
+        <div class="join-brand">
+          <Mark />
+          <h1>Killjoy</h1>
+        </div>
+        <p class="sentence-lead">See your screen time and manage your rules from this browser.</p>
+        <div class="row" style={{ marginTop: '20px' }}>
           <button type="button" class="button primary" disabled={busy !== null} onClick={() => void signIn(false)}>
             {busy === 'sign-in' ? 'Signing in…' : 'Sign in'}
-          </button>
-          <button type="button" class="button" disabled={busy !== null || !relay} onClick={() => void start()}>
-            Get a pairing code
           </button>
         </div>
         <p class="small" style={{ marginTop: '10px' }}>
@@ -113,40 +138,57 @@ function Join({ session }: { session: Session }) {
             {busy === 'other-device' ? 'Starting…' : 'Use another device to sign in'}
           </button>
         </p>
-        <p class="small muted" style={{ marginTop: '14px' }}>
+        <p class="small muted" style={{ marginTop: '12px' }}>
           Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
         </p>
         <details style={{ marginTop: '6px' }}>
           <summary class="small muted">How this works</summary>
           <p class="small muted" style={{ marginTop: '6px' }}>
             Keeping a copy of your keys lets new devices and this browser join by signing in. After signing in, you can
-            lock your account with a passkey so Killjoy can’t read it, or pair this browser from a device instead.{' '}
-            <a href="https://killjoy.day/privacy" target="_blank" rel="noopener noreferrer">
+            lock your account with a passkey so Killjoy can’t read it, or pair this browser from a device below.{' '}
+            <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
               Privacy
             </a>
           </p>
         </details>
-        {relays.length > 1 && (
-          <details style={{ marginTop: '12px' }}>
-            <summary class="small muted">Advanced</summary>
-            <label class="field-label" style={{ display: 'block', marginTop: '8px' }}>
-              Server
-              <select value={relay} onChange={(e) => setRelay(e.currentTarget.value)} style={{ display: 'block', marginTop: '4px' }}>
-                {relays.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </details>
-        )}
-        {error && (
-          <p class="error-text" role="alert" style={{ marginTop: '12px' }}>
-            {error}
+        <hr class="join-divider" />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void start();
+          }}
+        >
+          <p class="small">
+            <strong>Or pair from a device</strong>
           </p>
-        )}
-        <p class="small muted" style={{ marginTop: '24px' }}>
+          <p class="small muted">Connect directly from a phone or computer that already has Killjoy, without signing in.</p>
+          {relays.length > 1 && (
+            <details style={{ marginTop: '12px' }}>
+              <summary class="small muted">Advanced</summary>
+              <label class="field-label" style={{ display: 'block', marginTop: '8px' }}>
+                Sync server
+                <select value={relay} onChange={(e) => setRelay(e.currentTarget.value)} style={{ display: 'block', marginTop: '4px' }}>
+                  {relays.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </details>
+          )}
+          <div class="row" style={{ marginTop: '12px' }}>
+            <button type="submit" class="button" disabled={busy !== null || !relay}>
+              {busy === 'pair' ? 'Getting code…' : 'Get a pairing code'}
+            </button>
+          </div>
+          {error && (
+            <p class="error-text" role="alert">
+              {error}
+            </p>
+          )}
+        </form>
+        <p class="small faint" style={{ marginTop: '28px' }}>
           Killjoy {version} · build {buildHash()}
         </p>
       </div>
@@ -195,10 +237,11 @@ function SigningIn({
           <p>Finish signing in on the page that opened.</p>
         )}
         <p class="small muted" style={{ marginTop: '8px' }}>
-          Expires in {durationWords(Math.ceil(left / 60_000) * 60_000)}.
+          Works once and expires in {durationWords(Math.ceil(left / 60_000) * 60_000)}. Once approved, this browser
+          stays connected for 30 days, and you can disconnect it anytime from one of your devices.
         </p>
         <p class="loading" role="status" style={{ marginTop: '16px' }}>
-          Waiting for sign-in…
+          Waiting for confirmation…
         </p>
         <div class="row" style={{ marginTop: '12px' }}>
           <a class="button primary" href={url} target="_blank" rel="noopener noreferrer">
@@ -220,31 +263,35 @@ function Pairing({ session, code, raw, expiresAt }: { session: Session; code: st
     return () => clearInterval(timer);
   }, []);
   const left = Math.max(0, expiresAt - t);
+  const cliCommand = `killjoy pair accept ${raw} ${RECOMMENDED}`;
   return (
     <div class="full-state">
       <div>
-        <h1>Let this browser in from a device</h1>
-        <p>On one of your devices with Killjoy, run:</p>
-        <pre class="command wrap">
-          killjoy pair accept {raw} {RECOMMENDED}
-        </pre>
-        <p>
-          The code is <span class="mono">{code}</span>. It works once, and for {durationWords(Math.ceil(left / 60_000) * 60_000)}{' '}
-          more.
+        <h1>Pair with a device</h1>
+        <p>Open Killjoy on your phone or computer, go to Devices, and enter this code:</p>
+        <div class="row" style={{ alignItems: 'center', gap: '12px', marginTop: '12px' }}>
+          <p class="pairing-code" style={{ margin: 0 }} aria-label={`Pairing code ${code.split('').join(' ')}`}>
+            {code}
+          </p>
+          <CopyButton text={code} label="Copy code" />
+        </div>
+        <p class="small muted" style={{ marginTop: '10px' }}>
+          Works once and expires in {durationWords(Math.ceil(left / 60_000) * 60_000)}. You’ll choose what this browser
+          can access on your device before it connects.
         </p>
-        <p>With these settings, this browser may:</p>
-        <ul class="bullets">
-          <li>see your rules, what is in force, and time spent on the devices on your account now</li>
-          <li>add blocks that can be retired within a day</li>
-          <li>start retiring a rule, which still waits out the rule’s own delay</li>
-          <li>ask a device for anything more, such as a stricter block or an allow</li>
-        </ul>
-        <p>
-          It may not add allows, change categories, or add and remove devices. Its access ends after 30 days, and you
-          can remove it from a device at any time. The device shows what it is about to grant before you confirm.
-        </p>
+        <details style={{ marginTop: '16px' }}>
+          <summary class="small muted">Using the command line instead</summary>
+          <p class="small muted" style={{ marginTop: '8px' }}>
+            On a computer with the Killjoy CLI, run this for recommended 30-day access (view screen time and rules, add
+            blocks with up to a 1-day removal delay, and start removing rules):
+          </p>
+          <pre class="command wrap">{cliCommand}</pre>
+          <div class="row" style={{ marginTop: '8px' }}>
+            <CopyButton text={cliCommand} label="Copy command" />
+          </div>
+        </details>
         <p class="loading" role="status" style={{ marginTop: '16px' }}>
-          Waiting for a device…
+          Waiting for your device to approve…
         </p>
         <div class="row" style={{ marginTop: '12px' }}>
           <button type="button" class="button quiet" onClick={() => void session.cancelPairing()}>
@@ -268,8 +315,12 @@ function Ended({ session, title, text, retry }: { session: Session; title: strin
               Try again
             </button>
           )}
-          <button type="button" class={`button ${retry ? 'quiet' : 'primary'}`} onClick={() => void session.forget().then(() => location.reload())}>
-            Forget this browser and start again
+          <button
+            type="button"
+            class={`button ${retry ? 'quiet' : 'primary'}`}
+            onClick={() => void session.forget().then(() => location.reload())}
+          >
+            {retry ? 'Disconnect this browser' : 'Reconnect'}
           </button>
         </div>
       </div>
@@ -277,46 +328,50 @@ function Ended({ session, title, text, retry }: { session: Session; title: strin
   );
 }
 
-/** What a grant allows, in plain words: what this browser may and may not do. */
+/** What this browser can and can't do, in plain words. */
 function RightsList({ r, names }: { r: Rights; names: Record<string, string> }) {
-  const may: string[] = [];
-  const not: string[] = [];
-  (r.readRules ? may : not).push('see your rules and what is in force');
-  if (r.detail.length > 0) may.push(`see time spent on ${list(r.detail.map((d) => names[d] ?? 'a device'))}`);
-  else not.push('see time spent on your devices');
-  (r.readState ? may : not).push('see when devices were last heard from');
+  const can: string[] = [];
+  const cant: string[] = [];
+  (r.readRules ? can : cant).push('See your rules and what’s active');
+  if (r.detail.length > 0) can.push(`See screen time from ${list(r.detail.map((d) => names[d] ?? 'a device'))}`);
+  else cant.push('See screen time from your devices');
+  (r.readState ? can : cant).push('See when your devices last synced');
   if (r.addBlock) {
-    may.push(r.addBlock.maxRetireMs === null ? 'add blocks' : `add blocks that can be retired within ${durationWords(r.addBlock.maxRetireMs)}`);
-  } else not.push('add blocks');
-  (r.addAllow ? may : not).push('add allows');
-  (r.retire ? may : not).push('start retiring a rule, which still waits out the rule’s own delay');
-  if (r.mapAdd) {
-    may.push(
-      r.addBlock?.maxRetireMs == null
-        ? 'add apps and sites to categories'
-        : `add apps and sites to categories, which counts only for blocks that can be retired within ${durationWords(r.addBlock.maxRetireMs)}`,
+    can.push(
+      r.addBlock.maxRetireMs === null
+        ? 'Add blocks'
+        : `Add blocks with up to a ${durationWords(r.addBlock.maxRetireMs)} removal delay`,
     );
-  } else not.push('add apps and sites to categories');
-  (r.mapRemove ? may : not).push('take apps and sites out of categories');
-  if (!r.appendRules && (r.addBlock || r.addAllow || r.retire)) not.push('send rule changes at all: its grant has no access to the rules stream');
-  if (r.propose) may.push('ask a device for anything else, which the person then accepts or declines there');
-  (r.readOthers ? may : not).push('see what other apps and agents ask for');
-  not.push('accept or decline what apps and agents ask for: only a device can');
-  not.push('add or remove devices, apps or agents');
+  } else cant.push('Add blocks');
+  (r.addAllow ? can : cant).push('Add allow rules');
+  (r.retire ? can : cant).push('Start removing rules (they still wait out their delay)');
+  if (r.mapAdd) {
+    can.push(
+      r.addBlock?.maxRetireMs == null
+        ? 'Add apps and websites to categories'
+        : `Add apps and websites to categories (for blocks with up to a ${durationWords(r.addBlock.maxRetireMs)} delay)`,
+    );
+  } else cant.push('Add apps and websites to categories');
+  (r.mapRemove ? can : cant).push('Remove apps and websites from categories');
+  if (!r.appendRules && (r.addBlock || r.addAllow || r.retire)) cant.push('Change rules directly');
+  if (r.propose) can.push('Send requests to your devices for anything else');
+  (r.readOthers ? can : cant).push('See requests from other apps and agents');
+  cant.push('Approve or decline requests (only your devices can)');
+  cant.push('Add or remove devices, apps, or agents');
   return (
     <div class="cols">
       <div>
-        <h3 class="small muted">It may</h3>
+        <h3 class="small muted">Can do</h3>
         <ul class="bullets">
-          {may.map((m) => (
+          {can.map((m) => (
             <li key={m}>{m}</li>
           ))}
         </ul>
       </div>
       <div>
-        <h3 class="small muted">It may not</h3>
+        <h3 class="small muted">Can’t do</h3>
         <ul class="bullets">
-          {not.map((m) => (
+          {cant.map((m) => (
             <li key={m}>{m}</li>
           ))}
         </ul>
@@ -336,50 +391,41 @@ function ThisBrowser({ session }: { session: Session }) {
       <header class="page-head">
         <div>
           <h1>This browser</h1>
-          <p>What this browser may see and do on your account, as a device granted it.</p>
+          <p>Permissions, connection status, and account data stored in this browser.</p>
         </div>
       </header>
       <section class="section" aria-labelledby="may">
         <div class="section-head">
-          <h2 id="may">What it may do</h2>
+          <h2 id="may">Permissions</h2>
         </div>
         {r && <RightsList r={r} names={Object.fromEntries((devices.value ?? []).map((d) => [d.id, d.name]))} />}
-        <details style={{ marginTop: '8px' }}>
-          <summary class="small muted">The grant as the device wrote it</summary>
-          <pre class="command wrap">
-            {r?.describe}
-          </pre>
-        </details>
-        <p class="help" style={{ marginTop: '8px' }}>
-          For more, a device can admit this browser again with a wider grant, or it can ask: where something is out of
-          reach, the page offers to send the request to a device.
+        <p class="help" style={{ marginTop: '12px' }}>
+          For anything this browser can’t do directly, Killjoy offers to send a request to your devices instead. To give
+          this browser different permissions, pair it again from one of your devices.
         </p>
       </section>
       <section class="section" aria-labelledby="where">
         <div class="section-head">
-          <h2 id="where">Where it reads from</h2>
+          <h2 id="where">Connection</h2>
         </div>
         <dl class="kv">
           <dt>Name</dt>
+          <dd>{access.name}</dd>
+          <dt>Status</dt>
           <dd>
-            {access.name} <span class="mono small muted">{access.client}</span>
+            {online.value ? 'Connected' : 'Offline'}
+            {lastHeard.value !== null && !online.value && ` · last synced ${relative(lastHeard.value, now.value)}`}
           </dd>
-          <dt>Relay</dt>
+          <dt>Access expires</dt>
           <dd>
-            <code>{records.relay}</code>
-            {online.value ? ', answering' : ', not answering'}
-            {lastHeard.value !== null && !online.value && `, last heard ${relative(lastHeard.value, now.value)}`}
+            {access.expiresAt === null
+              ? 'Never'
+              : when(access.expiresAt, Intl.DateTimeFormat().resolvedOptions().timeZone, now.value)}
           </dd>
-          <dt>Access ends</dt>
-          <dd>{access.expiresAt === null ? 'Not by itself' : when(access.expiresAt, Intl.DateTimeFormat().resolvedOptions().timeZone, now.value)}</dd>
-          <dt>Sees</dt>
+          <dt>Sync</dt>
           <dd>
-            Only what devices have sent to the relay, in what its grant lets it read. Time on a device shows here once that device
-            has synced.
-          </dd>
-          <dt>Software</dt>
-          <dd>
-            Killjoy {version}, commit <span class="mono">{commit.slice(0, 12)}</span>, build <span class="mono">{buildHash()}</span>
+            Shows activity after your devices sync. Time you’re currently spending on a device appears once you switch
+            apps or after an hour.
           </dd>
         </dl>
         {access.problems.length > 0 && (
@@ -389,25 +435,46 @@ function ThisBrowser({ session }: { session: Session }) {
             ))}
           </ul>
         )}
+        <details style={{ marginTop: '16px' }}>
+          <summary class="small muted">Technical details</summary>
+          <dl class="kv small" style={{ marginTop: '10px' }}>
+            <dt>Client ID</dt>
+            <dd class="mono">{access.client}</dd>
+            <dt>Sync server</dt>
+            <dd>
+              <code>{records.relay}</code>
+            </dd>
+            <dt>Version</dt>
+            <dd>
+              Killjoy {version} · commit <span class="mono">{commit.slice(0, 12)}</span> · build{' '}
+              <span class="mono">{buildHash()}</span>
+            </dd>
+          </dl>
+          {r?.describe && (
+            <pre class="command wrap" style={{ marginTop: '10px' }}>
+              {r.describe}
+            </pre>
+          )}
+        </details>
       </section>
       <section class="section" aria-labelledby="forget">
         <div class="section-head">
-          <h2 id="forget">Forget this browser</h2>
+          <h2 id="forget">Disconnect this browser</h2>
         </div>
         <p>
-          Removes this browser’s key and everything it holds from this browser. Its access stays valid on the account
-          until a device removes it, so remove “{access.name}” under Devices on one of your devices as well.
+          Clears your account data and keys from this browser. To also revoke its access immediately, remove “
+          {access.name}” under Devices on your phone or computer.
         </p>
         <div class="row" style={{ marginTop: '12px' }}>
           <button type="button" class="button" onClick={() => setForgetting(true)}>
-            Forget this browser…
+            Disconnect this browser…
           </button>
         </div>
       </section>
       <Confirm
         open={forgetting}
-        title="Forget this browser?"
-        confirm="Forget it"
+        title="Disconnect this browser?"
+        confirm="Disconnect"
         danger
         busy={busy}
         error={null}
@@ -420,10 +487,10 @@ function ThisBrowser({ session }: { session: Session }) {
         }}
         onClose={() => setForgetting(false)}
       >
-        <p>This browser stops showing your account, and joining again needs a new code from a device.</p>
-        <p class="muted">
-          Then, on a device: <code>killjoy device revoke {access.client}</code>, or remove “{access.name}” from its
-          dashboard.
+        <p>This browser will stop showing your account. To reconnect later, sign in or pair from a device again.</p>
+        <p class="muted small">
+          To revoke access on your account right away, remove “{access.name}” under Devices on one of your devices (or
+          run <code>killjoy device revoke {access.client}</code>).
         </p>
       </Confirm>
     </div>
@@ -436,7 +503,7 @@ function Foot() {
     <div class="foot" aria-live="polite">
       <div>
         <span class={`dot ${live ? 'live' : 'down'}`} aria-hidden="true" />
-        {live ? 'Live' : 'Relay not answering'}
+        {live ? 'Connected' : 'Offline'}
       </div>
     </div>
   );
@@ -454,10 +521,10 @@ function GrantOrderNotice() {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (
     <div class="banner" role="alert" data-testid="grant-order-notice">
-      <strong>The relay’s record of your account doesn’t match what this browser saw before.</strong> It now says some
-      devices or apps were let in at different times from when it said so on an earlier visit. An honest relay never
-      changes this. This browser kept what it saw first and ignored the change, so what you see here is counted as before.
-      The relay may be faulty, or someone may be tampering with it; your devices check the same thing and record it.
+      <strong>Your sync server’s history doesn’t match what this browser saw before.</strong> It now reports different
+      join dates for some devices or apps, which shouldn’t happen. This browser kept its earlier record and ignored the
+      change, so your rules are still counted the same way. Your server may have a bug or someone may be tampering with
+      it — your devices check for this too.
       <details style={{ marginTop: '6px' }}>
         <summary class="small">What changed</summary>
         <ul class="bullets small">
@@ -465,8 +532,8 @@ function GrantOrderNotice() {
             <li key={`${d.kind}:${d.client}:${d.listed_at}`}>
               {names[d.client] ?? <span class="mono">{d.client}</span>}:{' '}
               {d.kind === 'earlier_version2'
-                ? `listed as let in ${when(d.listed_at, zone, now.value)}, but this browser saw nothing let in this way before ${when(d.cut_off, zone, now.value)}`
-                : `listed under the older kind of access after ${when(d.cut_off, zone, now.value)}, which doesn’t happen; it isn’t counted`}
+                ? `listed as added ${when(d.listed_at, zone, now.value)}, earlier than this browser’s recorded cut-off of ${when(d.cut_off, zone, now.value)}`
+                : `listed under an older access format after ${when(d.cut_off, zone, now.value)}, so it was ignored`}
             </li>
           ))}
         </ul>
@@ -475,19 +542,31 @@ function GrantOrderNotice() {
   );
 }
 
+const WEB_APP_SCREENS: [string, string][] = [
+  ['today', 'Today'],
+  ['history', 'History'],
+  ['rules', 'Rules'],
+  ['proposals', 'Inbox'],
+  ['categories', 'Categories'],
+  ['devices', 'Devices'],
+  ['activity', 'Activity'],
+  ['browser', 'This browser'],
+];
+
 function shell(session: Session): Shell {
   return {
     notice: () => <GrantOrderNotice />,
-    screens: [['browser', 'This browser']],
+    screens: WEB_APP_SCREENS,
+    replaceScreens: true,
     screen: (name) => (name === 'browser' ? <ThisBrowser session={session} /> : null),
     foot: () => <Foot />,
     offline: {
-      title: 'The relay isn’t answering',
-      body: 'This page reads your account through the relay, and it isn’t answering. The page reconnects by itself.',
+      title: 'Can’t reach Killjoy',
+      body: 'This page can’t connect right now. It will reconnect automatically once you’re back online.',
       banner: (
         <>
-          <strong>The relay isn’t answering.</strong> What you see may be out of date, and changes can’t be made. The
-          page reconnects by itself.
+          <strong>Offline.</strong> What you see may be out of date, and changes can’t be made right now. This page
+          reconnects automatically.
         </>
       ),
     },

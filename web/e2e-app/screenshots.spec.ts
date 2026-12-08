@@ -62,12 +62,12 @@ test.afterAll(async () => {
 
 test('join', async () => {
   await page.goto('/');
-  await page.getByRole('heading', { name: 'Killjoy in this browser' }).waitFor();
+  await page.getByRole('heading', { name: 'Killjoy', exact: true }).waitFor();
   await shoot('join');
   await page.getByRole('button', { name: 'Get a pairing code' }).click();
-  await page.locator('pre.command').waitFor();
+  await page.locator('.pairing-code').waitFor();
   await shoot('pairing');
-  const code = /killjoy pair accept (\S+)/.exec(await page.locator('pre.command').innerText())![1]!;
+  const code = (await page.locator('.pairing-code').innerText()).trim().replace(/-/g, '');
   await device.killjoy('pair', 'accept', code, '--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d', '-y');
   await page.getByRole('heading', { name: 'Today', level: 1 }).waitFor();
 });

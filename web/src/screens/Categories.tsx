@@ -70,17 +70,17 @@ export function Categories() {
       <header class="page-head">
         <div>
           <h1>Categories</h1>
-          <p>Which apps and websites count as what. Rules that name a category or service use these.</p>
+          <p>Choose which apps and websites belong in each category. Rules targeting a category or service use these.</p>
         </div>
       </header>
       {mapProblem() && (
         <p class="notice" role="note">
-          {mapProblem()} Change categories on a device.
+          {mapProblem()}
         </p>
       )}
       <Lookup />
       {events.error ? (
-        <ErrorState error={events.error} retry={events.reload} what="the mapping changes" />
+        <ErrorState error={events.error} retry={events.reload} what="categories" />
       ) : !events.data ? (
         <Loading what="Loading categories" />
       ) : (
@@ -175,7 +175,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
       const mapping: Mapping = { op: 'remove', member: memberMatcher(removing), label };
       if (askRemove) {
         await proposals.mapping!(mapping);
-        setAsked(`Asked. A device will ask whether to take ${memberText(removing)} out of ${name}.`);
+        setAsked(`Request sent. Approve it on one of your devices to remove ${memberText(removing)} from ${name}.`);
       } else {
         await api.changeMapping(mapping);
       }
@@ -223,12 +223,11 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
       <p class="muted measure small">
         {blocks.length > 0 ? (
           <>
-            Used by {list(blocks.map((b) => ruleName(b.rule.id, c)))}. Adding to {name} applies at once. Removing
-            something makes {blocks.length > 1 ? 'those blocks' : 'that block'} looser, so it only counts against each
-            after the block’s retirement delay.
+            Used by {list(blocks.map((b) => ruleName(b.rule.id, c)))}. Adding items takes effect right away; removing an
+            item waits out {blocks.length > 1 ? 'each block’s' : 'that block’s'} removal delay first.
           </>
         ) : (
-          <>No block names {name} right now, so changes here apply at once.</>
+          <>No block uses {name} right now, so changes here take effect right away.</>
         )}
       </p>
 
@@ -284,7 +283,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
                   <span class="muted small">
                     {mapped.length > 0 ? (
                       <>
-                        mapped to{' '}
+                        in{' '}
                         {mapped.map((cat, i) => (
                           <span key={cat}>
                             {i > 0 && ', '}
@@ -293,9 +292,9 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
                         ))}
                       </>
                     ) : serviceParent ? (
-                      `inherits ${categoryName(serviceParent)}`
+                      `part of ${categoryName(serviceParent)}`
                     ) : (
-                      'unmapped'
+                      'uncategorised'
                     )}
                   </span>
                 </li>
@@ -340,7 +339,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
         onConfirm={remove}
         onClose={() => setRemoving(null)}
       >
-        {askRemove && <p>{removeBarred} A device shows the request, and it is taken out only if it’s accepted there.</p>}
+        {askRemove && <p>{removeBarred} Send a request to your devices instead — it will be removed once you approve it there.</p>}
         <p>
           {removing && memberText(removing)} will no longer count as {name} on any of your devices.
         </p>
@@ -418,7 +417,7 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
       const mapping: Mapping = { op: 'add', member: memberMatcher(member), label };
       if (askAdd) {
         await proposals.mapping!(mapping);
-        setDone(`Asked. A device will ask whether to put ${memberText(member)} under ${name}.`);
+        setDone(`Request sent. Approve it on one of your devices to add ${memberText(member)} to ${name}.`);
       } else {
         await api.changeMapping(mapping);
         setDone(`${memberText(member)} now counts as ${name}.`);
@@ -521,10 +520,10 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
       )}
       <p class="muted small">
         {askAdd
-          ? `${addBarred} You can ask for it instead: a device shows the request, and it is added only if it’s accepted there.`
+          ? `${addBarred} You can send a request to your devices instead — it will be added once you approve it there.`
           : kind === 'section'
-            ? 'Adding applies at once on every device. Only sections the catalogue knows can be mapped.'
-            : 'Adding applies at once on every device. A website includes its subdomains.'}
+            ? 'Adding takes effect right away on all your devices.'
+            : 'Adding takes effect right away on all your devices. A website automatically includes its subdomains.'}
       </p>
       {capNote && !askAdd && <p class="muted small">{capNote}</p>}
       {error && (
@@ -589,7 +588,7 @@ function Lookup() {
         </button>
       </form>
       <p class="help" style={{ marginBottom: '28px' }}>
-        As the service resolves it now, including your changes below.
+        Check which category and rules currently apply to any app or website.
       </p>
       {error && <p class="error-text">{error}</p>}
       {result && a && (
@@ -597,7 +596,7 @@ function Lookup() {
           <span class="mono">{result.asked}</span>{' '}
           {a.service || a.category ? (
             <>
-              is {a.service ? <a href={href('categories', { label: `service:${a.service}` })}>{serviceName(a.service)}</a> : 'no known service'}
+              is {a.service ? <a href={href('categories', { label: `service:${a.service}` })}>{serviceName(a.service)}</a> : 'not linked to a named service'}
               {a.category && (
                 <>
                   , in <a href={href('categories', { label: `category:${a.category}` })}>{categoryName(a.category)}</a>
@@ -606,11 +605,11 @@ function Lookup() {
               .
             </>
           ) : (
-            'isn’t in any category. Add it to one below.'
+            'isn’t in any category yet. You can add it to one below.'
           )}{' '}
           {result.decision.allowed
-            ? 'Nothing restricts it right now.'
-            : `Restricted now by ${list(result.decision.restrictions.map((r) => ruleName(r.rule, c)))}.`}
+            ? 'Not blocked right now.'
+            : `Blocked right now by ${list(result.decision.restrictions.map((r) => ruleName(r.rule, c)))}.`}
         </p>
       )}
     </section>
@@ -629,5 +628,5 @@ function addedBy(sender: string): string {
   const by = ` by ${clientName(sender)}`;
   return cap === null || cap === undefined
     ? by
-    : `${by}, so it counts only for blocks that can be retired within ${durationWords(cap)}`;
+    : `${by} (applies to blocks with up to a ${durationWords(cap)} removal delay)`;
 }

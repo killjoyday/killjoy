@@ -5,7 +5,7 @@ import { route, setQuery } from '../lib/route';
 import { addDays, dayStart, isoDate, localParts, parseIsoDate } from '../lib/time';
 import { detailFilter, groupKey, groupName, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useWatch } from '../state/hooks';
-import { api, clientName, now, zone } from '../state/store';
+import { api, clientName, now, webApp, zone } from '../state/store';
 import { Columns, Strip } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
 import { IntervalTable } from './Today';
@@ -19,6 +19,15 @@ const RANGES: [string, string][] = [
   ['90', '90 days'],
   ['custom', 'Dates'],
 ];
+
+const GROUP_LABELS: Record<GroupBy, string> = {
+  category: 'Category',
+  service: 'Service',
+  app: 'App',
+  domain: 'Site',
+  section: 'Section',
+  device: 'Device',
+};
 
 interface Loaded {
   days: TimeMs[];
@@ -138,7 +147,11 @@ export function History() {
         <Loading what="Loading history" />
       ) : total === 0 ? (
         <Empty title="Nothing recorded in these days">
-          <p>Choose a longer range, or check the device is running the Killjoy service.</p>
+          <p>
+            {webApp.value
+              ? 'Try a longer date range, or check that your devices have synced recently.'
+              : 'Choose a longer range, or check that Killjoy is running on this device.'}
+          </p>
         </Empty>
       ) : (
         <>
@@ -189,14 +202,14 @@ export function History() {
 
           <section class="section" aria-labelledby="groups-h">
             <div class="section-head">
-              <h2 id="groups-h">By {by}</h2>
-              <p>Choose a row for its intervals</p>
+              <h2 id="groups-h">By {GROUP_LABELS[by].toLowerCase()}</h2>
+              <p>Select a row to see its activity</p>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>{by.charAt(0).toUpperCase() + by.slice(1)}</th>
+                    <th>{GROUP_LABELS[by]}</th>
                     {dayCount > 1 && <th>Each day</th>}
                     <th class="r">Total</th>
                     {dayCount > 1 && <th class="r">A day</th>}
@@ -244,7 +257,7 @@ export function History() {
 
           {active && (
             <p class="help">
-              Active only leaves out time the person was idle with sound playing, and time no device reported activity for. Limits count all use.
+              Active only leaves out idle time (such as audio or video playing while you’re away). Limits still count all use.
             </p>
           )}
 
@@ -265,13 +278,17 @@ function Intervals({ from, to, by, active, groupKey_, title }: { from: TimeMs; t
   return (
     <section class="section" aria-labelledby="intervals-h">
       <div class="section-head">
-        <h2 id="intervals-h">{title}: every interval</h2>
-        {loaded.data && <p>{loaded.data.length} intervals, latest first</p>}
+        <h2 id="intervals-h">{title} — activity</h2>
+        {loaded.data && (
+          <p>
+            {loaded.data.length} {loaded.data.length === 1 ? 'entry' : 'entries'}, latest first
+          </p>
+        )}
       </div>
       {loaded.error ? (
-        <ErrorState error={loaded.error} retry={loaded.reload} what="intervals" />
+        <ErrorState error={loaded.error} retry={loaded.reload} what="activity" />
       ) : !loaded.data ? (
-        <Loading what="Loading intervals" />
+        <Loading what="Loading activity" />
       ) : loaded.data.length === 0 ? (
         <p class="faint">None in this range.</p>
       ) : (

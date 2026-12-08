@@ -486,7 +486,7 @@ export class Session {
       await this.#cache.clear();
       phase.value = {
         kind: 'revoked',
-        message: 'A device removed this browser from the account, or its access ran out. It can no longer read or change anything.',
+        message: 'This browser was removed from your account, or its access expired. Sign in or pair again to reconnect.',
       };
     } else {
       phase.value = { kind: 'failed', message: message(error) };
@@ -581,7 +581,11 @@ export function toRights(access: Access): Rights {
 }
 
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  if (/failed to fetch|networkerror|load failed/i.test(raw)) {
+    return 'Couldn’t reach Killjoy. Check your internet connection and try again.';
+  }
+  return raw;
 }
 
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {

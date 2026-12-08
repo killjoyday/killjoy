@@ -83,7 +83,7 @@ describe('rule sentences', () => {
     const text = ruleParagraph(rule, ctx).join(' ');
     expect(text).toContain('everything except essentials, Google Maps, the app com.android.dialer, example.org, YouTube Shorts');
     expect(text).toContain('make you wait 30 seconds first');
-    expect(text).toContain('A device silent for 15 minutes counts its silent time as use.');
+    expect(text).toContain('If a device goes offline for 15 minutes, its offline time counts as usage.');
     expect(text).toContain('Days run from');
   });
 });
@@ -91,32 +91,32 @@ describe('rule sentences', () => {
 describe('retirement', () => {
   it('states how and when a block can be removed', () => {
     expect(retireText({ kind: 'block', retire: { delay_ms: 86_400_000 } }, ctx)).toBe(
-      'To remove this block you ask to retire it, and it keeps applying for 1 day after the relay receives that request. An allow that overrides it waits the same terms.',
+      'To remove this block, request removal — it stays active for 1 day after your request syncs. An allow rule overriding it has to wait out the same terms.',
     );
-    expect(retireText({ kind: 'block', retire: { delay_ms: 0 } }, ctx)).toContain('whenever you like');
+    expect(retireText({ kind: 'block', retire: { delay_ms: 0 } }, ctx)).toContain('remove this block anytime');
     expect(retireText({ kind: 'block', retire: { delay_ms: 3_600_000, approver: 'p_partneraaaaaaaaaaaaaaaaaa' } }, ctx)).toContain(
-      'must also approve the retirement',
+      'must also approve removing it',
     );
-    expect(retireText({ kind: 'allow' }, ctx)).toContain('stops at once');
+    expect(retireText({ kind: 'allow' }, ctx)).toContain('stops right away');
   });
 
   it('says what retiring now means', () => {
     const text = retireConsequence(demo('Video budget').rule, ctx);
     expect(text).toContain('(in 24 hours)');
-    expect(text).toContain('cancel the retirement');
+    expect(text).toContain('cancel before then');
   });
 });
 
 describe('state', () => {
   it('describes each state', () => {
-    expect(stateText(demo('Break the Reels loop'), ctx).label).toMatch(/^Not in force now · retiring in 18 hours$/);
-    expect(stateText(demo('Lock now'), ctx).label).toBe('Retired');
-    expect(stateText(demo('Shared with a newer phone app'), ctx).label).toBe('Applied as a plain block');
+    expect(stateText(demo('Break the Reels loop'), ctx).label).toMatch(/^Inactive · removing in 18 hours$/);
+    expect(stateText(demo('Lock now'), ctx).label).toBe('Removed');
+    expect(stateText(demo('Shared with a newer phone app'), ctx).label).toBe('Blocking all use');
     const allow = stateText(demo('Phone and maps, always'), ctx);
-    expect(allow.label).toBe('Standing');
-    expect(allow.detail[0]).toBe('Wins against Bedtime and Focus session now.');
+    expect(allow.label).toBe('Active');
+    expect(allow.detail[0]).toBe('Currently overrides Bedtime and Focus session.');
     const focus = stateText(demo('Focus session'), ctx);
-    expect(focus.label).toMatch(/^In force until today at /);
+    expect(focus.label).toMatch(/^Active until today at /);
     expect(focus.detail[0]).toContain('in 30 minutes');
     expect(focus.tone).toBe('active');
     const bedtime = stateText(demo('Bedtime'), ctx);
@@ -172,7 +172,7 @@ describe('state', () => {
   it('describes a lift', () => {
     const lifted: RuleState = { ...demo('Earn your social time'), lifted: true, lifted_until: NOW + 19 * 60_000 };
     const text = stateText(lifted, ctx);
-    expect(text.label).toMatch(/^Lifted until today at /);
+    expect(text.label).toMatch(/^Paused until today at /);
     expect(text.detail[0]).toContain('in 19 minutes');
   });
 });

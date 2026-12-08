@@ -107,7 +107,7 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
 
   try {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Killjoy', exact: true })).toBeVisible();
     await expect(page.getByText(/keeps a copy of your account’s keys with Killjoy/i)).toBeVisible();
 
     // Same-device sign-in redirects to accounts.killjoy.day with `return` set

@@ -161,13 +161,13 @@ export function Proposals() {
     <div class="page">
       <header class="page-head">
         <div>
-          <h1>Proposals</h1>
+          <h1>Inbox</h1>
           <p>
             {list_ === null
-              ? 'Changes suggested by apps and agents.'
-              : list_.length === 0
-                ? 'No open proposals waiting for your decision.'
-                : `${list_.length} open ${list_.length === 1 ? 'proposal' : 'proposals'} waiting for your decision. Nothing takes effect until you confirm it.`}
+              ? 'Requests from your apps, agents, and other people on your account.'
+              : list_.length === 0 && waiting.length === 0 && incomingUnlocks.length === 0
+                ? 'Nothing waiting for your review.'
+                : `${list_.length + waiting.length + incomingUnlocks.length} pending ${list_.length + waiting.length + incomingUnlocks.length === 1 ? 'item' : 'items'}. Nothing changes until you confirm it.`}
           </p>
         </div>
       </header>
@@ -283,8 +283,8 @@ export function Proposals() {
       )}
       {err && !list_ ? (
         <div class="state" role="alert">
-          <h2>Can’t load proposals</h2>
-          <p>The service said: {err}</p>
+          <h2>Can’t load requests</h2>
+          <p>{webApp.value ? err : `The service said: ${err}`}</p>
           <div class="actions">
             <button type="button" class="button" onClick={() => void refreshProposals()}>
               Try again
@@ -292,13 +292,13 @@ export function Proposals() {
           </div>
         </div>
       ) : !list_ ? (
-        <Loading what="Loading proposals" />
+        <Loading what="Loading inbox" />
       ) : list_.length === 0 ? (
-        <Empty title="No open proposals">
+        <Empty title="No pending requests">
           <p>
             {webApp.value
-              ? 'When an app or agent suggests adding a rule, removing one, or putting something in a category, it appears here, and you confirm or decline it on a device.'
-              : 'When an app or agent suggests adding a rule, removing one, or putting something in a category, it appears here for you to confirm or decline.'}
+              ? 'When this browser, an app, or an agent suggests adding a rule, removing one, or changing a category, it appears here. Confirm or decline it on one of your devices.'
+              : 'When an app or agent suggests adding a rule, removing one, or changing a category, it appears here for you to confirm or decline.'}
           </p>
         </Empty>
       ) : (
@@ -369,7 +369,7 @@ export function Proposals() {
             </p>
             <p class="muted small">
               {accepting.add.kind === 'allow'
-                ? 'An allow wins against an existing block only after standing for that block’s retirement terms.'
+                ? 'An allow rule overrides an existing block only after waiting out that block’s removal terms.'
                 : retireText(accepting.add, c)}
             </p>
           </>
@@ -377,8 +377,8 @@ export function Proposals() {
         {accepting?.retire && (
           <p>
             {acceptTargetRule
-              ? `Starts retiring ${acceptTargetRule.rule.name || 'the rule'}: ${retireConsequence(acceptTargetRule.rule, { ...c, now: currentNow() })}`
-              : `Starts retiring ${ruleName(accepting.retire, c)} on its normal retirement terms.`}
+              ? `Starts removing ${acceptTargetRule.rule.name || 'the rule'}: ${retireConsequence(acceptTargetRule.rule, { ...c, now: currentNow() })}`
+              : `Starts removing ${ruleName(accepting.retire, c)} on its normal removal terms.`}
           </p>
         )}
         {accepting?.mapping && (
@@ -489,7 +489,7 @@ function ProposalRow({
         {item.retire && (
           <div class="proposal-change">
             <div class="row" style={{ gap: '8px' }}>
-              <span class="muted small">Retire:</span>
+              <span class="muted small">Remove:</span>
               <a href={href(`rules/${item.retire}`)}>
                 <strong style={{ fontWeight: 600 }}>
                   {retireTarget?.rule.name || ruleName(item.retire, c)}
@@ -559,7 +559,7 @@ function WaitingRuleRow({ state, onAccept }: { state: RuleState; onAccept: () =>
               {p}
             </p>
           ))}
-          <p class="faint small">Only {personName(rule.owner, c)} can retire it once you accept.</p>
+          <p class="faint small">Only {personName(rule.owner, c)} can remove it once you accept.</p>
         </div>
       </div>
       {webApp.value ? (

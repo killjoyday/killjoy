@@ -6,13 +6,13 @@
 import type { Action, Condition, Matcher, Rule, Template, TemplateName, Terms, TimeMs } from '../api/types';
 
 export const TEMPLATES: { name: TemplateName; title: string; blurb: string }[] = [
-  { name: 'daily_limit', title: 'Daily limit', blurb: 'No more than so much of something a day, across your devices.' },
-  { name: 'bedtime', title: 'Bedtime', blurb: 'Lock everything but a few essentials overnight.' },
-  { name: 'focus_session', title: 'Focus session', blurb: 'Block distractions from now for a while. It can’t be undone early.' },
-  { name: 'break_the_loop', title: 'Break the loop', blurb: 'Step in after too many opens in a short time.' },
-  { name: 'earn_it', title: 'Earn it', blurb: 'A daily limit that lifts for a while once you’ve earned it.' },
-  { name: 'lock_now', title: 'Lock now', blurb: 'Lock the device apart from essentials, starting now.' },
-  { name: 'ask_someone', title: 'Ask someone first', blurb: 'Block until an agent or another person approves a temporary unlock.' },
+  { name: 'daily_limit', title: 'Daily limit', blurb: 'Cap daily time for chosen apps or sites across all your devices.' },
+  { name: 'bedtime', title: 'Bedtime', blurb: 'Lock everything except essentials overnight.' },
+  { name: 'focus_session', title: 'Focus session', blurb: 'Block distractions for a set time. Can’t be turned off early.' },
+  { name: 'break_the_loop', title: 'Break the loop', blurb: 'Step in after opening an app or site too many times in a row.' },
+  { name: 'earn_it', title: 'Earn it', blurb: 'A daily limit that unlocks extra time after hitting a goal in a connected app.' },
+  { name: 'lock_now', title: 'Lock now', blurb: 'Lock your devices right away, keeping only essentials usable.' },
+  { name: 'ask_someone', title: 'Ask someone first', blurb: 'Stay blocked until another person or an approved helper grants a temporary unlock.' },
 ];
 
 export const TEMPLATE_RULE_NAMES: Record<TemplateName, string> = {
