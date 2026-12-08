@@ -1,6 +1,8 @@
 package day.killjoy.app.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -52,74 +54,124 @@ fun openCustomTab(context: Context, url: String) {
     }
 }
 
-/** Short privacy disclosure shown wherever account sign-in is offered. */
+/**
+ * One-line disclosure shown before sign-in, with everything else behind
+ * "How this works".
+ */
 @Composable
 fun SignInPrivacyNote(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Column(modifier) {
-        Quiet(
-            "Signing in keeps a copy of your account's keys at accounts.killjoy.day so new devices can join. " +
-                "A passkey lock or pairing avoids that copy.",
-        )
-        TextAction("Privacy at killjoy.day/privacy") {
-            openCustomTab(context, Killjoy.PRIVACY_URL)
+        Quiet("Signing in keeps a copy of your account's keys with Killjoy so new devices can join.")
+        TextAction(if (expanded) "Hide details" else "How this works", color = colors.soft) {
+            expanded = !expanded
+        }
+        if (expanded) {
+            Gap(6.dp)
+            Quiet(
+                "Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. " +
+                    "After signing in, you can lock your account with a passkey so Killjoy can't read it, or pair devices directly instead.",
+            )
+            TextAction("Privacy at killjoy.day/privacy", color = colors.soft) {
+                openCustomTab(context, Killjoy.PRIVACY_URL)
+            }
         }
     }
 }
 
 /**
- * Browser sign-in flow for joining an account, creating one with a sign-in, or
- * attaching a sign-in to an existing account. Opens `accounts.killjoy.day/link/…`
- * in a Custom Tab, shows the check code large on the phone, and polls until
- * done, expired, failed, or cancelled.
+ * Browser sign-in flow. By default ([sameDevice] = true) it opens the Custom
+ * Tab straight away with no check-code screen and finishes automatically when
+ * the `/app/return` App Link returns to the app. Switching to "Sign in on
+ * another device instead" shows the address, QR code, and check code.
  */
 @Composable
-fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
+fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode, sameDevice: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val deviceName = remember { Killjoy.defaultDeviceName(context) }
+    var useSameDevice by rememberSaveable { mutableStateOf(sameDevice) }
     var savedLinkId by rememberSaveable { mutableStateOf<String?>(null) }
     var launchedLinkId by rememberSaveable { mutableStateOf<String?>(null) }
+    var copiedAddress by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
+    var navigatedDone by remember { mutableStateOf(false) }
 
     val controller = remember {
-        AccountLinkController(DeviceAccountLinkApi(Killjoy.device), initialLinkId = savedLinkId)
+        AccountLinkController(
+            api = DeviceAccountLinkApi(Killjoy.device),
+            accountsUrl = Killjoy.debugAccountsUrl,
+            initialLinkId = savedLinkId,
+        )
     }
     val state by controller.state.collectAsState()
+    val pendingReturn by Killjoy.pendingAccountReturn.collectAsState()
     val now = rememberNow(1_000)
 
-    val title = when (mode) {
-        AccountLinkMode.SignIn -> "Sign in"
-        AccountLinkMode.Create -> "Create account"
-        AccountLinkMode.Attach -> "Attach sign-in"
+    val title = when {
+        !useSameDevice -> "Sign in on another device"
+        mode == AccountLinkMode.Attach -> "Turn on sign-in"
+        else -> "Sign in"
     }
 
-    // Start the link on open, or adopt one that was already waiting across recreation.
+    // Start sign-in on open, or adopt one that was already waiting across recreation.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             val existing = controller.syncExisting()
             if (existing is LinkUiState.Idle) {
-                controller.start(mode, deviceName)
+                val returnTo = if (useSameDevice) Killjoy.appReturnUrl() else null
+                controller.start(mode, deviceName, returnTo)
             }
         }
     }
 
-    // Keep saved state synced, open the Custom Tab once per link id, and notify on completion.
+    // Deliver any one-time return code received from the /app/return App Link.
+    LaunchedEffect(pendingReturn, state) {
+        val ret = pendingReturn ?: return@LaunchedEffect
+        val waiting = state as? LinkUiState.Waiting ?: return@LaunchedEffect
+        if (waiting.id != ret.linkId) return@LaunchedEffect
+        Killjoy.clearAccountReturn(ret.linkId)
+        withContext(Dispatchers.IO) {
+            controller.complete(ret.linkId, ret.code)
+        }
+    }
+
+    // Open the Custom Tab immediately for same-device sign-in; auto-navigate on Done.
     LaunchedEffect(state) {
         savedLinkId = controller.activeLinkId
         when (val current = state) {
             is LinkUiState.Waiting -> {
-                if (launchedLinkId != current.id) {
+                useSameDevice = current.checkCode == null
+                if (current.checkCode == null && launchedLinkId != current.id) {
                     launchedLinkId = current.id
                     openCustomTab(context, current.url)
                 }
             }
-            is LinkUiState.Done -> Killjoy.rulesChanged()
+            is LinkUiState.Done -> {
+                if (!navigatedDone) {
+                    navigatedDone = true
+                    Killjoy.rulesChanged()
+                    if (mode == AccountLinkMode.Attach) {
+                        Killjoy.showBanner("Signed in. New devices can join your account by signing in.")
+                        nav.back()
+                    } else {
+                        val message = if (current.purpose == AccountLinkPurposeView.ATTACH) {
+                            "Account ready. This phone is signed in."
+                        } else {
+                            "Signed in. Rules and usage are syncing with this phone."
+                        }
+                        Killjoy.showBanner(message)
+                        Setup.finish(context)
+                        nav.reset(Route.Today)
+                    }
+                }
+            }
             else -> {}
         }
     }
 
-    // Poll while waiting. LaunchedEffect stays alive while the Custom Tab is on top.
+    // Poll while waiting so completion, failure, or expiry updates promptly.
     val waiting = state as? LinkUiState.Waiting
     LaunchedEffect(waiting?.id) {
         if (waiting == null) return@LaunchedEffect
@@ -128,7 +180,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
         }
     }
 
-    // Transition immediately when the local countdown hits zero rather than waiting a beat.
+    // Transition immediately when the local countdown hits zero.
     LaunchedEffect(waiting?.id, waiting != null && now >= waiting.expiresAt) {
         if (waiting != null && now >= waiting.expiresAt) {
             withContext(Dispatchers.IO) { controller.pollOnce() }
@@ -147,9 +199,21 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
 
     fun retry() {
         if (cancelling) return
+        val returnTo = if (useSameDevice) Killjoy.appReturnUrl() else null
         scope.launch {
             withContext(Dispatchers.IO) {
-                controller.start(mode, deviceName)
+                controller.start(mode, deviceName, returnTo)
+            }
+        }
+    }
+
+    fun switchToOtherDevice() {
+        if (cancelling) return
+        useSameDevice = false
+        copiedAddress = false
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                controller.switchToOtherDevice(mode, deviceName)
             }
         }
     }
@@ -174,73 +238,103 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
         }
     }
 
-    fun finishJoined(toDevices: Boolean) {
-        Setup.finish(context)
-        if (toDevices) {
-            nav.reset(Route.Settings, Route.Devices)
-        } else {
-            nav.reset(Route.Today)
-        }
-    }
-
     BackHandler(enabled = true) {
-        if (state is LinkUiState.Done) {
-            if (mode == AccountLinkMode.Attach) nav.back() else finishJoined(toDevices = false)
-        } else {
-            cancelAndBack()
-        }
+        if (state !is LinkUiState.Done) cancelAndBack()
     }
 
     when (val current = state) {
         LinkUiState.Idle,
         LinkUiState.Starting,
+        is LinkUiState.Done,
         -> Page(title = title, onBack = ::cancelAndBack) {
-            Quiet("Connecting to accounts.killjoy.day…")
+            Quiet(if (state is LinkUiState.Done) "Finishing sign-in…" else "Opening sign-in…")
         }
 
         is LinkUiState.Waiting -> {
             val left = (current.expiresAt - now).coerceAtLeast(0L)
-            Page(
-                title = title,
-                onBack = ::cancelAndBack,
-                footer = {
-                    PrimaryButton("Open sign-in page") { openCustomTab(context, current.url) }
-                    TextAction(if (cancelling) "Cancelling…" else "Cancel", color = colors.soft) {
-                        if (!cancelling) cancelAndBack()
-                    }
-                },
-            ) {
-                Text(
-                    "Check that accounts.killjoy.day shows this exact code before confirming.",
-                    style = KilljoyType.body,
-                    color = colors.soft,
-                )
-                Gap(28.dp)
-                Text(
-                    current.checkCode,
-                    style = KilljoyType.headline.copy(
-                        fontSize = 44.sp,
-                        lineHeight = 52.sp,
-                        letterSpacing = 4.sp,
-                    ),
-                    color = colors.ink,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Check code ${current.checkCode.toCharArray().joinToString(" ")}"
+            val checkCode = current.checkCode
+            if (checkCode == null) {
+                // Same-device waiting screen: seen only if the person switches back
+                // from the browser sheet early. Plain, with no code.
+                Page(
+                    title = title,
+                    onBack = ::cancelAndBack,
+                    footer = {
+                        PrimaryButton("Open sign-in page") { openCustomTab(context, current.url) }
+                        TextAction("Sign in on another device instead", color = colors.ink) {
+                            switchToOtherDevice()
+                        }
+                        TextAction(if (cancelling) "Cancelling…" else "Cancel", color = colors.soft) {
+                            if (!cancelling) cancelAndBack()
+                        }
                     },
-                )
-                Gap(16.dp)
-                Text(
-                    if (left > 0L) "Waiting for confirmation. Expires in ${timeLeft(left)}." else "This sign-in link has expired.",
-                    style = KilljoyType.strong,
-                    color = if (left > 0L) colors.ink else colors.pink,
-                )
-                Gap(20.dp)
-                SignInPrivacyNote()
+                ) {
+                    Text(
+                        "Finish signing in in your browser, and you will come back here automatically.",
+                        style = KilljoyType.body,
+                        color = colors.ink,
+                    )
+                    if (left == 0L) {
+                        Gap(12.dp)
+                        Text("Sign-in expired.", style = KilljoyType.strong, color = colors.pink)
+                    }
+                }
+            } else {
+                // Other-device path: address, QR code, and check code with one-sentence explanation.
+                Page(
+                    title = "Sign in on another device",
+                    onBack = ::cancelAndBack,
+                    footer = {
+                        PrimaryButton(if (copiedAddress) "Address copied" else "Copy address") {
+                            val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clip?.setPrimaryClip(ClipData.newPlainText("Killjoy sign-in", current.url))
+                            copiedAddress = true
+                        }
+                        TextAction(if (cancelling) "Cancelling…" else "Cancel", color = colors.soft) {
+                            if (!cancelling) cancelAndBack()
+                        }
+                    },
+                ) {
+                    Text(
+                        "Scan this code or open the address on another device, then confirm the check code below.",
+                        style = KilljoyType.body,
+                        color = colors.soft,
+                    )
+                    Gap(16.dp)
+                    QrCodeView(text = current.url)
+                    Gap(12.dp)
+                    Text(current.url, style = KilljoyType.small, color = colors.soft)
+                    Gap(20.dp)
+                    Text(
+                        checkCode,
+                        style = KilljoyType.headline.copy(
+                            fontSize = 40.sp,
+                            lineHeight = 48.sp,
+                            letterSpacing = 4.sp,
+                        ),
+                        color = colors.ink,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Check code ${checkCode.toCharArray().joinToString(" ")}"
+                        },
+                    )
+                    Gap(8.dp)
+                    Text(
+                        "This code must match the code shown on the page, so that nobody else's device can be added to your account.",
+                        style = KilljoyType.small,
+                        color = colors.soft,
+                    )
+                    Gap(14.dp)
+                    Text(
+                        if (left > 0L) "Waiting for the other device. Expires in ${timeLeft(left)}." else "Sign-in expired.",
+                        style = KilljoyType.strong,
+                        color = if (left > 0L) colors.ink else colors.pink,
+                    )
+                }
             }
         }
 
         is LinkUiState.Expired -> Page(
-            title = "Link expired",
+            title = "Sign-in expired",
             onBack = ::cancelAndBack,
             footer = {
                 PrimaryButton("Start again", enabled = !cancelling, onClick = ::retry)
@@ -248,12 +342,10 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
             },
         ) {
             Text(
-                "This sign-in link expired after 10 minutes. Start again to get a new code.",
+                "Sign-in timed out after 10 minutes, so start again to continue.",
                 style = KilljoyType.body,
                 color = colors.ink,
             )
-            Gap(16.dp)
-            SignInPrivacyNote()
         }
 
         is LinkUiState.Failed -> Page(
@@ -265,8 +357,6 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
             },
         ) {
             ErrorText(current.reason)
-            Gap(16.dp)
-            SignInPrivacyNote()
         }
 
         LinkUiState.Cancelled -> Page(
@@ -279,37 +369,6 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
         ) {
             Text("Sign-in cancelled.", style = KilljoyType.body, color = colors.soft)
         }
-
-        is LinkUiState.Done -> if (mode == AccountLinkMode.Attach) {
-            Page(
-                title = "Sign-in attached",
-                footer = { PrimaryButton("Done", onClick = nav::back) },
-            ) {
-                Text(
-                    "New devices can now join your account by signing in.",
-                    style = KilljoyType.sentence,
-                    color = colors.ink,
-                )
-                Gap(16.dp)
-                Quiet("Account ${current.accountId.take(12)}…")
-            }
-        } else {
-            Page(
-                title = if (current.purpose == AccountLinkPurposeView.ATTACH) "Account created" else "Phone linked",
-                footer = {
-                    PrimaryButton("View devices") { finishJoined(toDevices = true) }
-                    TextAction("Go to Today", color = colors.soft) { finishJoined(toDevices = false) }
-                },
-            ) {
-                Text(
-                    "Rules, limits, and usage are now syncing with your account.",
-                    style = KilljoyType.sentence,
-                    color = colors.ink,
-                )
-                Gap(16.dp)
-                Quiet("Account ${current.accountId.take(12)}…")
-            }
-        }
     }
 }
 
@@ -319,16 +378,27 @@ private class AccountScreenData(
     val hasBlocks: Boolean,
 )
 
-/** Settings -> Account: sign-in status, attaching a sign-in, or detaching it. */
+/** Settings -> Account: sign-in status, passkey lock, stopping new-device sign-in, and Advanced options. */
 @Composable
 fun AccountScreen(nav: Nav) {
+    val context = LocalContext.current
     val revision by Killjoy.revision.collectAsState()
+    val banner by Killjoy.banner.collectAsState()
     val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableIntStateOf(0) }
-    var confirmDetach by remember { mutableStateOf(false) }
+    var confirmStopSignIn by remember { mutableStateOf(false) }
+    var showPasskeyInfo by rememberSaveable { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(banner) {
+        if (banner != null) {
+            notice = banner
+            Killjoy.clearBanner()
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         refreshTick += 1
@@ -345,7 +415,7 @@ fun AccountScreen(nav: Nav) {
         }.getOrNull()
     }
 
-    fun detach() {
+    fun stopSignIn() {
         busy = true
         error = null
         notice = null
@@ -353,8 +423,8 @@ fun AccountScreen(nav: Nav) {
             val result = withContext(Dispatchers.IO) { runCatching { Killjoy.device.detachAccount() } }
             busy = false
             result.onSuccess {
-                confirmDetach = false
-                notice = "Sign-in detached. Devices already in the account stay in it, and a new device will need pairing unless a sign-in is attached again."
+                confirmStopSignIn = false
+                notice = "New devices can no longer join by signing in. Existing devices keep working."
                 Killjoy.rulesChanged()
                 refreshTick += 1
             }.onFailure { problem ->
@@ -363,29 +433,27 @@ fun AccountScreen(nav: Nav) {
         }
     }
 
-    if (confirmDetach) {
-        BackHandler(enabled = !busy) { confirmDetach = false }
+    if (confirmStopSignIn) {
+        BackHandler(enabled = !busy) { confirmStopSignIn = false }
         Page(
-            title = "Detach sign-in",
-            onBack = { if (!busy) confirmDetach = false },
+            title = "Sign out everywhere new",
+            onBack = { if (!busy) confirmStopSignIn = false },
             footer = {
                 error?.let {
                     ErrorText(it, Modifier.padding(bottom = 12.dp))
                 }
-                PrimaryButton(if (busy) "Detaching…" else "Detach sign-in", enabled = !busy, onClick = ::detach)
-                TextAction("Cancel", color = colors.soft) { if (!busy) confirmDetach = false }
+                PrimaryButton(if (busy) "Stopping…" else "Stop new sign-ins", enabled = !busy, onClick = ::stopSignIn)
+                TextAction("Cancel", color = colors.soft) { if (!busy) confirmStopSignIn = false }
             },
         ) {
-            Text("Detach sign-in from this account?", style = KilljoyType.sentence, color = colors.ink)
-            Gap(12.dp)
             Text(
-                "Devices already in the account stay in it. A new device will need pairing unless a sign-in is attached again.",
+                "Devices already in your account keep working, and new devices will need pairing unless you turn sign-in back on.",
                 style = KilljoyType.body,
                 color = colors.ink,
             )
             Gap(10.dp)
             Text(
-                "This revokes the sign-in keeper and rotates encryption keys, so accounts.killjoy.day can no longer read new data or admit devices.",
+                "This rotates your account's encryption keys so Killjoy can no longer read new data or admit new devices.",
                 style = KilljoyType.body,
                 color = colors.soft,
             )
@@ -409,8 +477,10 @@ fun AccountScreen(nav: Nav) {
                 waiting.purpose == AccountLinkPurposeView.ATTACH -> AccountLinkMode.Create
                 else -> AccountLinkMode.SignIn
             }
-            Text("A sign-in is waiting for confirmation.", style = KilljoyType.strong, color = colors.ink)
-            TextAction("Resume sign-in") { nav.go(Route.AccountLink(resumeMode)) }
+            Text("Sign-in is still in progress.", style = KilljoyType.strong, color = colors.ink)
+            TextAction("Resume sign-in") {
+                nav.go(Route.AccountLink(resumeMode, sameDevice = waiting.checkCode == null))
+            }
             Gap(8.dp)
             Divider()
             Gap(12.dp)
@@ -426,35 +496,43 @@ fun AccountScreen(nav: Nav) {
             }
 
             !signIn.hasAccount -> {
-                Fact("Sign-in", "Not attached")
-                Fact("Account", "None")
+                Fact("Account", "This phone only")
                 Gap(12.dp)
                 Text(
-                    "This phone isn't linked to an account. Sign in to join an existing account, create a new account, or pair with another device.",
+                    "Sign in to sync your rules and usage across your devices.",
                     style = KilljoyType.body,
                     color = colors.soft,
                 )
                 if (data.hasBlocks) {
                     Gap(8.dp)
-                    Quiet("Remove active local rules before linking an account.")
+                    Quiet("Remove active local rules before signing in.")
                 }
-                Gap(16.dp)
+                Gap(14.dp)
                 SignInPrivacyNote()
                 Gap(16.dp)
                 PrimaryButton("Sign in", enabled = !data.hasBlocks) {
                     nav.go(Route.AccountLink(AccountLinkMode.SignIn))
                 }
                 Gap(4.dp)
-                TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
-                TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
-                TextAction("Create account on a custom relay", color = colors.soft) { nav.go(Route.CreateAccount) }
+                TextAction("Use another device to sign in") { nav.go(Route.JoinAccount) }
+                TextAction("Sign in on another device instead", color = colors.soft) {
+                    nav.go(Route.AccountLink(AccountLinkMode.SignIn, sameDevice = false))
+                }
+                TextAction("Join someone else's account", color = colors.soft) { nav.go(Route.JoinAsPerson) }
+                Gap(16.dp)
+                Divider()
+                TextAction(if (showAdvanced) "Hide advanced" else "Advanced", color = colors.soft) {
+                    showAdvanced = !showAdvanced
+                }
+                if (showAdvanced) {
+                    TextAction("Create account on a custom server", color = colors.soft) {
+                        nav.go(Route.CreateAccount)
+                    }
+                }
             }
 
             signIn.signedIn -> {
-                Fact("Sign-in", "Attached", colors.ink)
-                account?.let { Fact("Relay", AccountWords.relayHost(it.relay)) }
-                account?.let { Fact("Account", it.accountId.take(12) + "…") }
-                signIn.keeperId?.let { Fact("Keeper", it.take(12) + "…") }
+                Fact("Account", "Signed in", colors.ink)
                 notice?.let {
                     Gap(12.dp)
                     Text(it, style = KilljoyType.small, color = colors.ink)
@@ -463,33 +541,61 @@ fun AccountScreen(nav: Nav) {
                     Gap(12.dp)
                     ErrorText(it)
                 }
-                Gap(16.dp)
+                Gap(12.dp)
                 Text(
-                    "New devices can join this account by signing in at accounts.killjoy.day.",
+                    "New devices can join your account by signing in.",
                     style = KilljoyType.body,
                     color = colors.soft,
                 )
-                Gap(12.dp)
-                SignInPrivacyNote()
                 Gap(20.dp)
                 Divider()
-                Heading("Detach sign-in")
+                Heading("Passkey lock")
                 Text(
-                    "Devices already in the account stay in it. A new device will need pairing unless a sign-in is attached again.",
+                    "Lock with a passkey, so Killjoy can't read your account.",
+                    style = KilljoyType.body,
+                    color = colors.ink,
+                )
+                Gap(4.dp)
+                TextAction("Manage passkey lock") {
+                    openCustomTab(context, "${Killjoy.accountsBaseUrl()}/account")
+                }
+                TextAction(if (showPasskeyInfo) "Hide details" else "How this works", color = colors.soft) {
+                    showPasskeyInfo = !showPasskeyInfo
+                }
+                if (showPasskeyInfo) {
+                    Gap(6.dp)
+                    Quiet(
+                        "Your browser encrypts your account's keys under your passkey on accounts.killjoy.day, " +
+                            "so Killjoy stores only encrypted data and cannot open it.",
+                    )
+                }
+                Gap(20.dp)
+                Divider()
+                Heading("Sign out everywhere new")
+                Text(
+                    "Devices already in your account keep working, and new devices will need pairing unless you sign in again.",
                     style = KilljoyType.body,
                     color = colors.soft,
                 )
                 Gap(4.dp)
-                TextAction("Detach sign-in", color = if (error == null) colors.pink else colors.ink) {
+                TextAction("Stop new devices from signing in", color = if (error == null) colors.pink else colors.ink) {
                     error = null
-                    confirmDetach = true
+                    confirmStopSignIn = true
+                }
+                Gap(20.dp)
+                Divider()
+                TextAction(if (showAdvanced) "Hide advanced" else "Advanced", color = colors.soft) {
+                    showAdvanced = !showAdvanced
+                }
+                if (showAdvanced) {
+                    Gap(8.dp)
+                    account?.let { Fact("Server", AccountWords.relayHost(it.relay)) }
+                    account?.let { Fact("Account ID", it.accountId) }
                 }
             }
 
             else -> {
-                Fact("Sign-in", "Not attached")
-                account?.let { Fact("Relay", AccountWords.relayHost(it.relay)) }
-                account?.let { Fact("Account", it.accountId.take(12) + "…") }
+                Fact("Account", "Pairing only")
                 notice?.let {
                     Gap(12.dp)
                     Text(it, style = KilljoyType.small, color = colors.ink)
@@ -498,25 +604,33 @@ fun AccountScreen(nav: Nav) {
                     Gap(12.dp)
                     ErrorText(it)
                 }
-                Gap(16.dp)
+                Gap(12.dp)
                 if (signIn.canAttach) {
                     Text(
-                        "This account uses pairing only. Attach a sign-in so new devices can join without a pairing code.",
+                        "Turn on sign-in so new devices can join without a pairing code.",
                         style = KilljoyType.body,
                         color = colors.soft,
                     )
                     Gap(12.dp)
                     SignInPrivacyNote()
                     Gap(16.dp)
-                    PrimaryButton("Attach sign-in") { nav.go(Route.AccountLink(AccountLinkMode.Attach)) }
+                    PrimaryButton("Turn on sign-in") { nav.go(Route.AccountLink(AccountLinkMode.Attach)) }
                 } else {
                     Text(
-                        signIn.attachBlockedReason ?: "This phone can't attach a sign-in right now.",
+                        AccountWords.friendlyAttachBlocked(signIn.attachBlockedReason),
                         style = KilljoyType.body,
                         color = colors.soft,
                     )
-                    Gap(12.dp)
-                    SignInPrivacyNote()
+                }
+                Gap(20.dp)
+                Divider()
+                TextAction(if (showAdvanced) "Hide advanced" else "Advanced", color = colors.soft) {
+                    showAdvanced = !showAdvanced
+                }
+                if (showAdvanced) {
+                    Gap(8.dp)
+                    account?.let { Fact("Server", AccountWords.relayHost(it.relay)) }
+                    account?.let { Fact("Account ID", it.accountId) }
                 }
             }
         }

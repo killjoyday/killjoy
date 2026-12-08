@@ -57,6 +57,7 @@ private class TodayData(
 fun TodayScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Killjoy.revision.collectAsState()
+    val banner by Killjoy.banner.collectAsState()
     // A past day someone picked from the week, as a time inside it; null is today.
     var picked by rememberSaveable { mutableStateOf<Long?>(null) }
     // A single device filter when linked to more than one device; null means all devices.
@@ -88,6 +89,20 @@ fun TodayScreen(nav: Nav) {
         val multiDevice = activeDevices.size > 1 || day.devices.size > 1
         val activeFilter = selectedDevice?.takeIf { id -> activeDevices.any { it.id == id } }
         val filteredInfo = activeFilter?.let { id -> activeDevices.firstOrNull { it.id == id } }
+
+        banner?.let { msg ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(msg, style = KilljoyType.small, color = colors.ink, modifier = Modifier.weight(1f))
+                TextAction("Dismiss", color = colors.soft) { Killjoy.clearBanner() }
+            }
+            Divider()
+        }
 
         Gap(20.dp)
         Quiet(longDate(dateOf(day.start)))

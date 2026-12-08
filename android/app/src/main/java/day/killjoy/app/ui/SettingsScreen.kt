@@ -83,18 +83,18 @@ fun SettingsScreen(nav: Nav) {
             status == null -> Quiet("Loading…")
             account == null -> {
                 Text(
-                    "This phone isn't linked to an account. Link one to sync rules and limits across your devices.",
+                    "This phone isn't signed in to an account.",
                     style = KilljoyType.body,
                     color = colors.soft,
                 )
                 if (accountData.hasBlocks) {
                     Gap(8.dp)
-                    Quiet("Remove active local rules before linking an account.")
+                    Quiet("Remove active local rules before signing in.")
                 }
                 Gap(8.dp)
                 TextAction("Account") { nav.go(Route.Account) }
-                TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
-                TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
+                TextAction("Use another device to sign in") { nav.go(Route.JoinAccount) }
+                TextAction("Join someone else's account") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
                 pinkUsed = true
@@ -110,8 +110,8 @@ fun SettingsScreen(nav: Nav) {
                 if (tone == SyncTone.Alert) pinkUsed = true
                 accountData.signIn?.let { signIn ->
                     Fact(
-                        "Sign-in",
-                        if (signIn.signedIn) "Attached" else "Not attached",
+                        "Account",
+                        if (signIn.signedIn) "Signed in" else "Pairing only",
                         if (signIn.signedIn) colors.ink else colors.soft,
                     )
                 }

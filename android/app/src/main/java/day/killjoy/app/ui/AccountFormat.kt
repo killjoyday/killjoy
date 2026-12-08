@@ -123,27 +123,42 @@ object AccountWords {
         "${duration(item.seconds.toLong())} on $place"
     }
 
+    /** Plain explanation when this phone cannot turn on sign-in for its account. */
+    fun friendlyAttachBlocked(raw: String?): String {
+        if (raw.isNullOrBlank()) return "This phone can't turn on sign-in right now."
+        val match = Regex("attach from (.+?) instead", RegexOption.IGNORE_CASE).find(raw)
+        if (match != null) {
+            return "Turn on sign-in from ${match.groupValues[1]} instead."
+        }
+        if (raw.contains("grant chain depth", ignoreCase = true)) {
+            return "Turn on sign-in from the first device you set up instead."
+        }
+        return friendlyError(raw)
+    }
+
     /** Plain explanation of a relay or node error message for UI display. */
     fun friendlyError(raw: String?): String {
         if (raw.isNullOrBlank()) return "Something went wrong."
         return when {
             raw.contains("signup token", ignoreCase = true) ->
-                "The signup token wasn't accepted by the relay."
+                "The signup token wasn't accepted."
             raw.contains("standalone blocks", ignoreCase = true) ||
                 raw.contains("blocks that haven't retired", ignoreCase = true) ->
-                "Remove active local rules before linking an account."
+                "Remove active local rules before signing in."
             raw.contains("sign-in link is already waiting", ignoreCase = true) ->
-                "A sign-in is already waiting. Cancel it or finish it before starting another."
-            raw.contains("sign-in link timed out", ignoreCase = true) ->
-                "This sign-in link expired after 10 minutes. Start again to get a new code."
-            raw.contains("link expired or was not found", ignoreCase = true) ->
-                "This sign-in link expired. Start again to get a new code."
+                "Sign-in is already in progress. Cancel or finish it before starting again."
+            raw.contains("sign-in link timed out", ignoreCase = true) ||
+                raw.contains("sign-in timed out", ignoreCase = true) ->
+                "Sign-in timed out after 10 minutes. Start again to continue."
+            raw.contains("return code expired", ignoreCase = true) ||
+                raw.contains("link expired or was not found", ignoreCase = true) ->
+                "Sign-in expired. Start again to continue."
             raw.contains("could not open the answer", ignoreCase = true) ->
-                "Couldn't verify the response from accounts.killjoy.day. Check that the codes match and try again."
+                "Couldn't verify the response from accounts.killjoy.day. Start again to try once more."
             raw.contains("already has a Killjoy account", ignoreCase = true) ->
-                "That sign-in already has a Killjoy account. Detach it first or use a different sign-in."
+                "That account already has Killjoy set up. Sign out of it first or use a different one."
             raw.contains("did not include a signup ticket", ignoreCase = true) ->
-                "That sign-in didn't allow creating a new account. Choose Sign in if you already have one."
+                "Couldn't create a new account. Choose Sign in if you already have one."
             raw.contains("too many requests to the accounts service", ignoreCase = true) ->
                 "Too many requests to accounts.killjoy.day. Try again in a moment."
             raw.contains("could not reach the accounts service", ignoreCase = true) ->

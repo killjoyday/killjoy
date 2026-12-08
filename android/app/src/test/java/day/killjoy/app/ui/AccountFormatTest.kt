@@ -136,7 +136,11 @@ class AccountFormatTest {
         assertTrue(AccountWords.friendlyError("this device has blocks that haven't retired").contains("local rules"))
         assertTrue(AccountWords.friendlyError("sign-in link timed out before the browser confirmed it").contains("10 minutes"))
         assertTrue(AccountWords.friendlyError("could not reach the accounts service (dns error)").contains("accounts.killjoy.day"))
-        assertTrue(AccountWords.friendlyError("that sign-in already has a Killjoy account").contains("already has a Killjoy account"))
+        assertTrue(AccountWords.friendlyError("that sign-in already has a Killjoy account").contains("already has Killjoy"))
+        assertEquals(
+            "Turn on sign-in from Laptop instead.",
+            AccountWords.friendlyAttachBlocked("this device is at grant chain depth 3 and cannot create a sign-in; attach from Laptop instead"),
+        )
     }
 
     @Test

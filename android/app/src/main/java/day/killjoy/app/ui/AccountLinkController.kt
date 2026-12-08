@@ -31,9 +31,10 @@ enum class AccountLinkMode {
  */
 interface AccountLinkApi {
     fun accountSignInStatus(): AccountSignInStatusView
-    fun startAccountSignIn(accountsUrl: String?, deviceName: String): AccountLinkStartedView
-    fun startAccountCreate(accountsUrl: String?, deviceName: String): AccountLinkStartedView
-    fun startAccountAttach(accountsUrl: String?): AccountLinkStartedView
+    fun startAccountSignIn(accountsUrl: String?, deviceName: String, returnTo: String?): AccountLinkStartedView
+    fun startAccountCreate(accountsUrl: String?, deviceName: String, returnTo: String?): AccountLinkStartedView
+    fun startAccountAttach(accountsUrl: String?, returnTo: String?): AccountLinkStartedView
+    fun completeAccountLink(id: String, code: String)
     fun accountLinkState(): AccountLinkStateView
     fun cancelAccountLink(): AccountLinkCancelledView
     fun detachAccount(): AccountDetachedView
@@ -42,14 +43,18 @@ interface AccountLinkApi {
 class DeviceAccountLinkApi(private val device: Device) : AccountLinkApi {
     override fun accountSignInStatus(): AccountSignInStatusView = device.accountSignInStatus()
 
-    override fun startAccountSignIn(accountsUrl: String?, deviceName: String): AccountLinkStartedView =
-        device.startAccountSignIn(accountsUrl, deviceName)
+    override fun startAccountSignIn(accountsUrl: String?, deviceName: String, returnTo: String?): AccountLinkStartedView =
+        device.startAccountSignIn(accountsUrl, deviceName, returnTo)
 
-    override fun startAccountCreate(accountsUrl: String?, deviceName: String): AccountLinkStartedView =
-        device.startAccountCreate(accountsUrl, deviceName)
+    override fun startAccountCreate(accountsUrl: String?, deviceName: String, returnTo: String?): AccountLinkStartedView =
+        device.startAccountCreate(accountsUrl, deviceName, returnTo)
 
-    override fun startAccountAttach(accountsUrl: String?): AccountLinkStartedView =
-        device.startAccountAttach(accountsUrl)
+    override fun startAccountAttach(accountsUrl: String?, returnTo: String?): AccountLinkStartedView =
+        device.startAccountAttach(accountsUrl, returnTo)
+
+    override fun completeAccountLink(id: String, code: String) {
+        device.completeAccountLink(id, code)
+    }
 
     override fun accountLinkState(): AccountLinkStateView = device.accountLinkState()
 
@@ -65,14 +70,15 @@ sealed interface LinkUiState {
     data class Waiting(
         val id: String,
         val url: String,
-        val checkCode: String,
+        /** Present only for other-device sign-in; null for same-device App Link return. */
+        val checkCode: String?,
         val purpose: AccountLinkPurposeView,
         val expiresAt: Long,
     ) : LinkUiState
 
     data class Expired(
         val id: String,
-        val checkCode: String,
+        val checkCode: String?,
         val purpose: AccountLinkPurposeView,
     ) : LinkUiState
 
@@ -91,12 +97,13 @@ sealed interface LinkUiState {
  * Drives an account sign-in link from start through polling to completion,
  * expiry, failure, or cancellation.
  *
- * Callers run [syncExisting], [start], [pollOnce], and [cancel] on a
+ * Callers run [syncExisting], [start], [complete], [pollOnce], and [cancel] on a
  * background dispatcher; [state] updates synchronously on each step.
  */
 class AccountLinkController(
     private val api: AccountLinkApi,
     private val now: () -> Long = System::currentTimeMillis,
+    private val accountsUrl: String? = null,
     initialLinkId: String? = null,
 ) {
     private val _state = MutableStateFlow<LinkUiState>(LinkUiState.Idle)
@@ -126,7 +133,7 @@ class AccountLinkController(
             AccountLinkStateView.None -> {
                 if (activeLinkId != null) {
                     activeLinkId = null
-                    set(LinkUiState.Failed("This sign-in link is no longer active. Start again to get a new code."))
+                    set(LinkUiState.Failed("Sign-in is no longer active. Start again to continue."))
                 } else {
                     set(LinkUiState.Idle)
                 }
@@ -135,17 +142,21 @@ class AccountLinkController(
     }
 
     /**
-     * Starts a new link on `accounts.killjoy.day`. If a previous attempt expired
-     * on the phone clock slightly before the node's own timer fired, cancels
-     * the lingering wait first so the retry succeeds cleanly.
+     * Starts a new sign-in on `accounts.killjoy.day`. Pass [returnTo] for
+     * same-device App Link return (no check code), or `null` for other-device
+     * sign-in with a check code.
      */
-    fun start(mode: AccountLinkMode, deviceName: String = ""): LinkUiState {
+    fun start(
+        mode: AccountLinkMode,
+        deviceName: String = "",
+        returnTo: String? = null,
+    ): LinkUiState {
         if (_state.value is LinkUiState.Expired) {
             runCatching { api.cancelAccountLink() }
         }
         set(LinkUiState.Starting)
         val started = try {
-            startMode(mode, deviceName)
+            startMode(mode, deviceName, returnTo)
         } catch (problem: Exception) {
             if (isAlreadyWaiting(problem)) {
                 val existing = runCatching { api.accountLinkState() }.getOrNull()
@@ -164,6 +175,28 @@ class AccountLinkController(
                 LinkUiState.Waiting(started.id, started.url, started.checkCode, started.purpose, started.expiresAt)
             },
         )
+    }
+
+    /** Cancels any waiting same-device sign-in and starts an other-device sign-in with a check code. */
+    fun switchToOtherDevice(mode: AccountLinkMode, deviceName: String = ""): LinkUiState {
+        runCatching { api.cancelAccountLink() }
+        activeLinkId = null
+        return start(mode = mode, deviceName = deviceName, returnTo = null)
+    }
+
+    /** Delivers the one-time return code received from the `/app/return` App Link. */
+    fun complete(linkId: String, code: String): LinkUiState {
+        try {
+            api.completeAccountLink(linkId, code)
+        } catch (problem: Exception) {
+            // If the node already finished or rejected the code, sync the real state.
+            val current = runCatching { api.accountLinkState() }.getOrNull()
+            if (current != null && current !is AccountLinkStateView.Waiting) {
+                return applyNodeState(current)
+            }
+            return set(LinkUiState.Failed(AccountWords.friendlyError(problem.message)))
+        }
+        return pollOnce()
     }
 
     /** Reads the node's current link state once and updates [state]. */
@@ -210,10 +243,10 @@ class AccountLinkController(
         return set(LinkUiState.Cancelled)
     }
 
-    private fun startMode(mode: AccountLinkMode, deviceName: String): AccountLinkStartedView = when (mode) {
-        AccountLinkMode.SignIn -> api.startAccountSignIn(accountsUrl = null, deviceName = deviceName)
-        AccountLinkMode.Create -> api.startAccountCreate(accountsUrl = null, deviceName = deviceName)
-        AccountLinkMode.Attach -> api.startAccountAttach(accountsUrl = null)
+    private fun startMode(mode: AccountLinkMode, deviceName: String, returnTo: String?): AccountLinkStartedView = when (mode) {
+        AccountLinkMode.SignIn -> api.startAccountSignIn(accountsUrl = accountsUrl, deviceName = deviceName, returnTo = returnTo)
+        AccountLinkMode.Create -> api.startAccountCreate(accountsUrl = accountsUrl, deviceName = deviceName, returnTo = returnTo)
+        AccountLinkMode.Attach -> api.startAccountAttach(accountsUrl = accountsUrl, returnTo = returnTo)
     }
 
     private fun applyNodeState(current: AccountLinkStateView): LinkUiState = when (current) {
@@ -240,7 +273,7 @@ class AccountLinkController(
         AccountLinkStateView.None -> {
             if (activeLinkId != null || _state.value is LinkUiState.Waiting) {
                 activeLinkId = null
-                set(LinkUiState.Failed("This sign-in link is no longer active. Start again to get a new code."))
+                set(LinkUiState.Failed("Sign-in is no longer active. Start again to continue."))
             } else {
                 set(LinkUiState.Idle)
             }
