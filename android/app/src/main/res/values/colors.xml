@@ -4,4 +4,5 @@
 <resources>
     <color name="page">#EEF2F0</color>
     <color name="night">#0E2128</color>
+    <color name="sun">#FFD60A</color>
 </resources>
