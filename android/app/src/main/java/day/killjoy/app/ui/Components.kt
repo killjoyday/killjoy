@@ -69,7 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 val Gutter = 24.dp
-private val Corner = RoundedCornerShape(12.dp)
+val Corner = RoundedCornerShape(12.dp)
 
 /**
  * A page: an optional way back and title, then scrolling content inside the

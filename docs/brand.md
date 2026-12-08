@@ -24,7 +24,7 @@ The Stamp: a filled disc with a sad face knocked out of it. `scripts/icons.mjs` 
 | Mono | one colour, face cut out | status bar, notifications, themed icons, beside the name |
 | Toolbar | night disc, paper face, no tile | browser toolbar |
 
-Don't redraw it, outline it, tilt it, add a shadow or put it in another colour pair. Don't draw it smiling as a logo: the smile exists only in the face meter and in the site's opening.
+Don't redraw it, outline it, tilt it, add a shadow or put it in another colour pair. Don't draw it smiling as a logo: the smile exists only in the face meter, the start button and the site's opening.
 
 ## Colour
 
@@ -85,7 +85,7 @@ Sardonic and deadpan. Killjoy tells you what happened and is quietly unimpressed
 
 ## The face meter
 
-On the Today screen a small face shows how much of the day is left. It is the only illustration in the apps.
+On the Today screen a small face shows how much of the day is left. Apart from the start button's faces, it is the only illustration in the apps.
 
 - It is the same drawing as the Stamp, in the Stamp's colours: an `ink` disc with `sun` features on paper, and a `sun` disc with `#17102b` features on night. Its mouth is a smile when nothing has been used and bends to the Stamp's frown as the limit nearest to running out is used up. The mouth is flat at about two thirds.
 - It frowns fully whenever something is blocked at this moment.
@@ -93,3 +93,15 @@ On the Today screen a small face shows how much of the day is left. It is the on
 - It is not a button and it does not animate on its own. It changes when the numbers change.
 
 The value comes from the core (`killjoy-view`), not from each interface.
+
+## The start button
+
+Starting a rule that can't be undone at once is the one other place the apps use the loud colours, because it is the moment the person agrees to have the joy taken away. The button (`StartRuleButton` on Android) is night in both themes and takes a 3-second hold:
+
+- While it is held, smiling faces in the loud set pour in where the finger is and bounce about, and a `sun` ring traced round the button's edge from the top centre shows how far through the hold is. The ring finishes where it started, so the gap shows what is left. The number of faces follows the ring, so the button is full when the ring closes.
+- In the last quarter the label changes to "Keep holding", the faces crowd and jitter, and the phone ticks, closer together as the end nears.
+- When the ring closes the rule starts: everything stops with a `sun` flash and a confirming buzz, every face turns to the Stamp's frown at once, the label says "Rule started", and the faces drain out of the bottom before the rule's page opens.
+- Letting go early drops the faces out still smiling, and nothing has happened.
+- With animations turned off in the system settings, the ring and the haptics stay and the faces don't appear.
+
+Other holds (using a pass or earned time, removals, abandoning rules) stay the plain ink button with a `sun` fill. A way out of a rule is never decorated.

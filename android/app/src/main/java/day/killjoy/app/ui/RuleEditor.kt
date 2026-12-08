@@ -167,17 +167,18 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     }
     val severalDevices = linkedDevices.size > 1
 
-    fun commit() {
-        try {
-            val at = System.currentTimeMillis()
-            val id = Killjoy.device.addRule(draft.copy(until = forMinutes?.let { at + it * 60_000L }), at)
-            Killjoy.rulesChanged()
-            KilljoyApp.enforcer.recheck(at)
-            nav.reset(Route.Rules, Route.Rule(id))
-        } catch (_: DeviceException) {
-            // The preview already shows what is wrong.
-        }
+    /** Starts the rule and returns its id, or null if the core refuses it; the preview already shows why. */
+    fun begin(): String? = try {
+        val at = System.currentTimeMillis()
+        val id = Killjoy.device.addRule(draft.copy(until = forMinutes?.let { at + it * 60_000L }), at)
+        Killjoy.rulesChanged()
+        KilljoyApp.enforcer.recheck(at)
+        id
+    } catch (_: DeviceException) {
+        null
     }
+
+    fun open(id: String) = nav.reset(Route.Rules, Route.Rule(id))
 
     Page(
         onBack = nav::back,
@@ -197,9 +198,9 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             // Anything that can't be undone at once takes a deliberate hold to start.
             val binding = !allow && (draft.retireDelayMs > 0uL || forMinutes != null || draft.keepUntil != null)
             if (binding) {
-                HoldButton("Hold to start", enabled = problem == null, onDone = ::commit)
+                StartRuleButton(enabled = problem == null) { begin()?.let { id -> { open(id) } } }
             } else {
-                PrimaryButton("Start rule", enabled = problem == null, onClick = ::commit)
+                PrimaryButton("Start rule", enabled = problem == null) { begin()?.let(::open) }
             }
         },
     ) {
