@@ -245,7 +245,7 @@ The browser device holds full device keys (Ed25519 signing key, X25519 encryptio
 - **Chrome Web Store item ID:** `fcogpoomfjeebnebnmddbbhcmgcnokhi`
 - **Publisher ID:** `01a9bdcf-e8d0-46ba-956d-2ef4dde4dc43` (found in the Chrome Web Store Developer Dashboard under **Publisher → Settings**)
 - **Store listing choices:** category `Workflow and planning`, language `English`, payments `Free of charge`, visibility `Public`, distribution `All regions`
-- **Initial submission (`0.1.0`):** submitted `2026-12-08` (Pending review) from commit `6a18a8e`, `extension/dist/mast-chromium-0.1.0.zip` SHA-256 `f8fc2352af52872e436924629cae52124873956e8287023c463324f9f6eb1f2b`
+- **Initial submission (`0.1.0`):** submitted `2026-12-08` and the review cancelled the same day, so the item is a draft and is not public. The name has to change first: an existing iPhone screen-time app is called Mast (usemast.app). The upload and every saved form are still in the dashboard. The package was built from commit `6a18a8e`, `extension/dist/mast-chromium-0.1.0.zip` SHA-256 `f8fc2352af52872e436924629cae52124873956e8287023c463324f9f6eb1f2b`
 
 For subsequent releases, bump `version` in `extension/package.json`, run `pnpm --dir extension run build:core && pnpm --dir extension run package`, and upload via the Developer Dashboard or `node extension/scripts/publish-chrome.mjs` (or `.github/workflows/release-extension.yml` once `chrome-web-store` OAuth secrets are configured).
 
