@@ -112,10 +112,10 @@ fun ProposalsScreen(nav: Nav) {
             Text(
                 "Check the condition before approving a temporary unlock.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             unlockError?.let {
-                Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(top = 6.dp))
+                ErrorText(it, Modifier.padding(top = 6.dp))
             }
             for (req in unlocks) {
                 UnlockRequestRow(req, read.names, now) { decision, note ->
@@ -137,15 +137,14 @@ fun ProposalsScreen(nav: Nav) {
                     "Someone created these rules for you. They won't apply until you accept them."
                 },
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             Heading("Rules awaiting acceptance", Modifier.semantics { heading() })
             for (rule in waiting) WaitingRuleRow(rule, words, read.names, now) { nav.go(Route.Rule(rule.id)) }
         }
         val items = read.proposals.getOrElse { problem ->
             if (waiting.isNotEmpty() || unlocks.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
-            Text("Couldn't load proposals", style = KilljoyType.strong, color = colors.flare)
-            Quiet(AccountWords.friendlyError(problem.message))
+            ErrorText("Couldn't load proposals: ${AccountWords.friendlyError(problem.message)}")
             return@Page
         }.sortedByDescending { it.received ?: it.time }
         if (items.isEmpty()) {
@@ -153,15 +152,15 @@ fun ProposalsScreen(nav: Nav) {
             Text(
                 "Nothing pending. Unlock requests, rules created for you, and suggestions from apps or agents appear here for review.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             return@Page
         }
         if (waiting.isNotEmpty() || unlocks.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
         Text(
-            "${if (items.size == 1) "1 pending proposal" else "${items.size} pending proposals"}. Nothing changes until you accept.",
+            "${if (items.size == 1) "1 pending proposal" else "${items.size} pending proposals"}, and nothing changes until you accept.",
             style = KilljoyType.body,
-            color = colors.fog,
+            color = colors.soft,
         )
         Gap(12.dp)
         for (item in items) ProposalRow(item, now) { nav.go(Route.Proposal(item.eventId)) }
@@ -190,12 +189,12 @@ private fun UnlockRequestRow(
             Text("Condition: $cond", style = KilljoyType.body, color = colors.ink)
         }
         req.note?.takeIf { it.isNotBlank() }?.let { msg ->
-            Text("“$msg”", style = KilljoyType.body, color = colors.fog)
+            Text("“$msg”", style = KilljoyType.body, color = colors.soft)
         }
         OutlinedTextField(
             value = note,
             onValueChange = { note = it.take(500) },
-            placeholder = { Text("Optional reply note", style = KilljoyType.small, color = colors.fog) },
+            placeholder = { Text("Optional reply note", style = KilljoyType.small, color = colors.soft) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
@@ -281,7 +280,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
     val item = items.firstOrNull { it.eventId == eventId }
     if (item == null) {
         Page(title = "Already handled", onBack = nav::back) {
-            Quiet("This proposal is no longer open. It may have been answered on another device.")
+            Quiet("This proposal is no longer open, probably because it was answered on another device.")
         }
         return
     }
@@ -303,11 +302,11 @@ fun ProposalScreen(nav: Nav, eventId: String) {
         title = proposalKind(item),
         onBack = { if (step == Step.Read) nav.back() else step = Step.Read },
         footer = {
-            error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+            error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
             when (step) {
                 Step.Read -> {
                     PrimaryButton("Accept", enabled = !busy) { step = Step.Accept }
-                    TextAction("Decline", color = colors.fog) { step = Step.Decline }
+                    TextAction("Decline", color = colors.soft) { step = Step.Decline }
                 }
                 Step.Accept -> {
                     PrimaryButton(if (busy) "Accepting…" else "Confirm accept", enabled = !busy) {
@@ -316,16 +315,16 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                             acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, done.mapped, done.placed, words, mappingWords)
                         }
                     }
-                    TextAction("Cancel", color = colors.fog) { step = Step.Read }
+                    TextAction("Cancel", color = colors.soft) { step = Step.Read }
                 }
                 Step.Decline -> {
                     PrimaryButton(if (busy) "Declining…" else "Confirm decline", enabled = !busy) {
                         act {
                             Killjoy.device.declineProposal(item.eventId, reason.trim().ifBlank { null })
-                            "Declined. No rules were changed."
+                            "Declined, so no rules were changed."
                         }
                     }
-                    TextAction("Cancel", color = colors.fog) { step = Step.Read }
+                    TextAction("Cancel", color = colors.soft) { step = Step.Read }
                 }
             }
         },

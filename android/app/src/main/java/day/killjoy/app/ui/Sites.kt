@@ -49,7 +49,7 @@ fun SiteRow(site: SiteUsage, quiet: Boolean = false, onClick: () -> Unit) {
         Text(
             duration(site.seconds.toLong()),
             style = if (quiet) KilljoyType.small.copy(fontFeatureSettings = "tnum") else KilljoyType.number,
-            color = colors.fog,
+            color = colors.soft,
             textAlign = TextAlign.End,
         )
     }

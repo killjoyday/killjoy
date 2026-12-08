@@ -75,7 +75,7 @@ fun RuleDetail(nav: Nav, id: String) {
         val rule: RuleView? = found.firstOrNull()
         if (rule == null) {
             Text("Rule ended", style = KilljoyType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-            Text("This rule is no longer active.", style = KilljoyType.body, color = colors.fog)
+            Text("This rule is no longer active.", style = KilljoyType.body, color = colors.soft)
             return@Page
         }
         val missingFrom = rule.missingFrom
@@ -96,9 +96,13 @@ fun RuleDetail(nav: Nav, id: String) {
             color = colors.ink,
         )
         Gap(20.dp)
-        Text(status.ifEmpty { "Always allowed" }, style = KilljoyType.strong, color = if (holding) colors.brass else colors.fog)
+        if (holding && status.isNotEmpty()) {
+            HoldingTag(status, style = KilljoyType.strong)
+        } else {
+            Text(status.ifEmpty { "Always allowed" }, style = KilljoyType.strong, color = colors.soft)
+        }
         rule.progress?.let { progress ->
-            Meter((progress.value / progress.limit).toFloat(), Modifier.padding(top = 10.dp), color = if (rule.inForce) colors.brass else colors.tide)
+            Meter((progress.value / progress.limit).toFloat(), Modifier.padding(top = 10.dp), color = if (rule.inForce) colors.sun else colors.ink)
         }
 
         Gap(20.dp)
@@ -111,7 +115,7 @@ fun RuleDetail(nav: Nav, id: String) {
             Fact("Added from", if (rule.fromThisDevice) "This phone" else rule.senderName ?: "Another device")
         }
         if (rule.pendingSync) {
-            Fact("Sync", "Waiting to sync", colors.tide)
+            Fact("Sync", "Waiting to sync", colors.ink)
         }
         if (rule.shared && rule.contributions.size > 1) {
             Fact("Shared across", AccountWords.deviceBreakdown(rule.contributions))
@@ -130,7 +134,7 @@ fun RuleDetail(nav: Nav, id: String) {
             Fact(
                 "Place",
                 "${if (place.away) "Away from" else "At"} ${place.name}$scopeNote$stateNote",
-                if (matched?.inside == true) colors.tide else colors.fog,
+                if (matched?.inside == true) colors.ink else colors.soft,
             )
             val detailCircles = matched?.zones.orEmpty().mapNotNull { z ->
                 val c = z.zone as? PlaceZoneInput.Circle ?: return@mapNotNull null
@@ -237,7 +241,7 @@ fun RuleDetail(nav: Nav, id: String) {
                     change { Killjoy.device.acceptRule(id) }
                     if (error == null) accepting = false
                 }
-                TextAction("Cancel", color = colors.fog) { accepting = false }
+                TextAction("Cancel", color = colors.soft) { accepting = false }
             }
             Gap(8.dp)
         }
@@ -253,7 +257,7 @@ fun RuleDetail(nav: Nav, id: String) {
                 Text(
                     "Only ${names.of(rule.ownerId)} can remove this rule.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
             }
             retiring != null -> {
@@ -290,12 +294,12 @@ fun RuleDetail(nav: Nav, id: String) {
                         "Ends automatically at ${dayAndClock(until, now)} and can't be removed early."
                     },
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
             }
             !removing -> {
                 Gap(12.dp)
-                TextAction("Remove rule", color = colors.flare) { removing = true }
+                TextAction("Remove rule", color = if (error == null) colors.pink else colors.ink) { removing = true }
             }
             else -> {
                 val delay = draft.retireDelayMs.toLong()
@@ -320,10 +324,10 @@ fun RuleDetail(nav: Nav, id: String) {
                         removing = false
                     }
                 }
-                TextAction("Cancel", color = colors.fog) { removing = false }
+                TextAction("Cancel", color = colors.soft) { removing = false }
             }
         }
-        error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }
+        error?.let { ErrorText(it, Modifier.padding(top = 8.dp)) }
 
         Gap(20.dp)
         Quiet("Rules can't be edited once active. Duplicate it to make changes, then remove this one.")
@@ -342,7 +346,7 @@ fun RuleDetail(nav: Nav, id: String) {
                 Text(
                     rule.json,
                     style = KilljoyType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp),
-                    color = colors.fog,
+                    color = colors.soft,
                 )
             }
         }
@@ -359,7 +363,7 @@ private fun MissingRulesBlock(nav: Nav, device: String) {
     Text(ReleaseWords.title(device), style = KilljoyType.headline, color = colors.ink, modifier = Modifier.semantics { heading() }.padding(top = 4.dp, bottom = 12.dp))
     Text(ReleaseWords.SENTENCE, style = KilljoyType.sentence, color = colors.ink)
     Gap(20.dp)
-    Text("Active", style = KilljoyType.strong, color = colors.brass)
+    HoldingTag("Active", style = KilljoyType.strong)
     Gap(20.dp)
     Divider()
     Gap(12.dp)

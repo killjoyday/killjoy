@@ -85,19 +85,20 @@ fun bands(rules: List<RuleView>, dayStart: Long, dayEnd: Long): List<Band> {
 
 /**
  * The day as a line from 04:00 to 04:00. Bars show how much of each hour
- * was spent on the phone (a full bar is the whole hour), the brass strip
- * under the ruler shows when rules hold, and the tick is now.
+ * was spent on the phone (a full bar is the whole hour), the sun strip
+ * under the ruler shows when rules hold, and the mark is now (pink unless
+ * something else on the screen already carries pink).
  */
 @Composable
-fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = Modifier) {
+fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = Modifier, highlightNow: Boolean = true) {
     val measurer = rememberTextMeasurer()
-    val tide = colors.tide
-    val soft = colors.tideSoft
-    val line = colors.line
-    val fog = colors.fog
     val ink = colors.ink
-    val brass = colors.brass
-    val tickStyle = KilljoyType.tick.copy(color = fog)
+    val wash = colors.wash
+    val line = colors.line
+    val soft = colors.soft
+    val sun = colors.sun
+    val nowColor = if (highlightNow) colors.pink else colors.ink
+    val tickStyle = KilljoyType.tick.copy(color = soft)
     val firstHour = remember(day.start) { Instant.ofEpochMilli(day.start).atZone(ZoneId.systemDefault()).hour }
     val summary = "Daily usage chart, ${duration(day.totalSeconds.toLong())} total."
     // The strip for rule hours is only given room when there is something to draw in it.
@@ -118,18 +119,18 @@ fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = M
             val width = slot - gap
             val height = barsHeight * (seconds.toFloat() / 3600f).coerceIn(0f, 1f)
             val upcoming = nowAt != null && hour / 24f >= nowAt
-            if (!upcoming) drawRoundRect(soft, Offset(left, barsHeight - 2.dp.toPx()), Size(width, 2.dp.toPx()))
+            if (!upcoming) drawRoundRect(wash, Offset(left, barsHeight - 2.dp.toPx()), Size(width, 2.dp.toPx()))
             if (height > 0f) {
-                drawRoundRect(tide, Offset(left, barsHeight - maxOf(height, 3.dp.toPx())), Size(width, maxOf(height, 3.dp.toPx())), radius)
+                drawRoundRect(ink, Offset(left, barsHeight - maxOf(height, 3.dp.toPx())), Size(width, maxOf(height, 3.dp.toPx())), radius)
             }
         }
 
         // The ruler: a tick an hour, a longer one every four.
-        drawLine(fog, Offset(0f, rulerY), Offset(size.width, rulerY), 1.dp.toPx())
+        drawLine(soft, Offset(0f, rulerY), Offset(size.width, rulerY), 1.dp.toPx())
         for (hour in 0..24) {
             val x = (hour * slot).coerceIn(0.5f, size.width - 0.5f)
             val long = hour % 4 == 0
-            drawLine(fog, Offset(x, rulerY), Offset(x, rulerY + if (long) 7.dp.toPx() else 4.dp.toPx()), 1.dp.toPx())
+            drawLine(soft, Offset(x, rulerY), Offset(x, rulerY + if (long) 7.dp.toPx() else 4.dp.toPx()), 1.dp.toPx())
             if (long && hour < 24) {
                 val label = "%02d".format((firstHour + hour) % 24)
                 drawText(measurer, label, Offset(x + 3.dp.toPx(), rulerY + 9.dp.toPx()), tickStyle)
@@ -139,7 +140,7 @@ fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = M
         val bandY = rulerY + 28.dp.toPx()
         for (band in bands) {
             drawRoundRect(
-                brass,
+                sun,
                 Offset(band.from * size.width, bandY),
                 Size(maxOf((band.to - band.from) * size.width, 3.dp.toPx()), 5.dp.toPx()),
                 CornerRadius(2.5.dp.toPx()),
@@ -147,7 +148,7 @@ fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = M
         }
         if (nowAt != null) {
             val x = nowAt * size.width
-            drawLine(ink, Offset(x, 0f), Offset(x, if (bands.isEmpty()) rulerY + 7.dp.toPx() else bandY + 5.dp.toPx()), 1.5.dp.toPx())
+            drawLine(nowColor, Offset(x, 0f), Offset(x, if (bands.isEmpty()) rulerY + 7.dp.toPx() else bandY + 5.dp.toPx()), 1.5.dp.toPx())
         }
     }
 }
@@ -167,7 +168,7 @@ fun WeekBars(
             val isSelected = total.start == selected
             val date = Instant.ofEpochMilli(total.start).atZone(zone).toLocalDate()
             val fraction = total.seconds.toFloat() / most
-            val bar = if (isSelected) colors.tide else colors.tideSoft
+            val bar = if (isSelected) colors.ink else colors.wash
             val name = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
             val described = "$name, ${duration(total.seconds.toLong())}"
             Column(
@@ -195,7 +196,7 @@ fun WeekBars(
                 Text(
                     name.take(2),
                     style = if (isSelected) KilljoyType.tick.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700)) else KilljoyType.tick,
-                    color = if (isSelected) colors.ink else colors.fog,
+                    color = if (isSelected) colors.ink else colors.soft,
                     // The column's description already says the day in full.
                     modifier = Modifier.padding(top = 6.dp).clearAndSetSemantics {},
                 )
@@ -207,10 +208,10 @@ fun WeekBars(
 /** A thin bar for one row of a ranked list, as wide as [fraction] of the row. */
 @Composable
 fun ShareBar(fraction: Float, modifier: Modifier = Modifier) {
-    val tide = colors.tide
+    val ink = colors.ink
     Box(
         modifier.fillMaxWidth().height(3.dp).drawBehind {
-            drawRoundRect(tide, size = Size(maxOf(size.width * fraction.coerceIn(0f, 1f), 3.dp.toPx()), size.height), cornerRadius = CornerRadius(1.5.dp.toPx()))
+            drawRoundRect(ink, size = Size(maxOf(size.width * fraction.coerceIn(0f, 1f), 3.dp.toPx()), size.height), cornerRadius = CornerRadius(1.5.dp.toPx()))
         },
     )
 }

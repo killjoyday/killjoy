@@ -3,6 +3,8 @@ package day.killjoy.app.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -105,8 +107,16 @@ fun TodayScreen(nav: Nav) {
                 }
             }
         }
+        val missingPerms = remember(now) { Requirement.missing(context) }
+        val accessibilityMissing = Requirement.Accessibility in missingPerms
+        val hasPinkNotice = data.isToday && (data.status.removed || data.missing.isNotEmpty() || accessibilityMissing)
         Gap(24.dp)
-        DayLine(day, if (data.isToday) bands(data.rules, day.start, day.end) else emptyList(), now.takeIf { data.isToday })
+        DayLine(
+            day,
+            if (data.isToday) bands(data.rules, day.start, day.end) else emptyList(),
+            now.takeIf { data.isToday },
+            highlightNow = !hasPinkNotice,
+        )
         Gap(20.dp)
         WeekBars(data.week, selected = day.start) { total ->
             picked = if (total.start == data.week.last().start) null else total.start + 60_000
@@ -123,27 +133,30 @@ fun TodayScreen(nav: Nav) {
                     "Not syncing",
                     AccountWords.friendlyError(data.status.relayError),
                     "View devices",
-                    color = colors.brass,
+                    color = colors.ink,
                 ) { nav.go(Route.Devices) }
             }
             data.clock?.takeIf(ClockWords::needsWarning)?.let { clock ->
-                Notice("Killjoy's clock is behind", ClockWords.warning(clock), "Fix clock", color = colors.brass) {
+                Notice("Killjoy's clock is behind", ClockWords.warning(clock), "Fix clock", color = colors.ink) {
                     nav.go(Route.Settings)
                 }
             }
+            var pinkUsed = data.status.removed
             for (m in data.missing) {
                 Notice(
                     "Everything is blocked",
                     "Missing rules from ${ReleaseWords.name(m.name)}.",
                     "View details",
+                    color = if (!pinkUsed) colors.pink else colors.ink,
                 ) { nav.go(Route.MissingRules) }
+                pinkUsed = true
             }
-            val missing = remember(now) { Requirement.missing(context) }
-            if (Requirement.Accessibility in missing) {
+            if (accessibilityMissing) {
                 Notice(
                     "Rules aren't active",
                     "Turn on the accessibility service so Killjoy can detect open apps and enforce rules.",
                     "Turn on",
+                    color = if (!pinkUsed) colors.pink else colors.ink,
                 ) { context.startActivity(Requirement.Accessibility.settingsIntent(context)) }
             }
             TodayRules(nav, data.rules, words, now)
@@ -204,7 +217,7 @@ fun TodayScreen(nav: Nav) {
                     Text(
                         if (more == 1) "1 more site" else "$more more sites",
                         style = KilljoyType.small,
-                        color = colors.fog,
+                        color = colors.soft,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -225,7 +238,7 @@ fun TodayScreen(nav: Nav) {
                     "Usage appears here as you use your phone."
                 },
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
         }
     }
@@ -247,10 +260,10 @@ private fun TotalFigure(seconds: Long) {
     ) {
         if (hours > 0) {
             Text("$hours", style = KilljoyType.figure, color = colors.ink, modifier = Modifier.alignByBaseline())
-            Text("h", style = KilljoyType.figureUnit, color = colors.fog, modifier = Modifier.alignByBaseline().padding(end = 8.dp))
+            Text("h", style = KilljoyType.figureUnit, color = colors.soft, modifier = Modifier.alignByBaseline().padding(end = 8.dp))
         }
         Text("$minutes", style = KilljoyType.figure, color = colors.ink, modifier = Modifier.alignByBaseline())
-        Text("min", style = KilljoyType.figureUnit, color = colors.fog, modifier = Modifier.alignByBaseline())
+        Text("min", style = KilljoyType.figureUnit, color = colors.soft, modifier = Modifier.alignByBaseline())
     }
 }
 
@@ -304,9 +317,9 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
     if (blocks.isEmpty()) {
         Heading("No rules yet")
         Text(
-            "Add a daily limit, schedule, or focus session to get started.",
+            "Nothing is blocked until you add a rule.",
             style = KilljoyType.body,
-            color = colors.fog,
+            color = colors.soft,
         )
         Gap(16.dp)
         PrimaryButton("Add a rule") { nav.go(Route.NewRule) }
@@ -381,6 +394,7 @@ fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<Str
     return listOfNotNull(used, state, syncNote).joinToString(", ").replaceFirstChar(Char::uppercase) to rule.inForce
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, names: Names = Names.nobody, onClick: () -> Unit) {
     val (status, holding) = ruleStatus(rule, now, names)
@@ -396,15 +410,24 @@ fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean =
     ) {
         Text(words.title(rule, now), style = KilljoyType.strong, color = colors.ink)
         if (showSentence) Quiet(words.sentence(rule, now))
-        val line = listOfNotNull(status.takeIf { it.isNotEmpty() }, origin).joinToString(" · ")
-        if (line.isNotEmpty()) {
-            Text(line, style = KilljoyType.small, color = if (holding) colors.brass else colors.fog)
+        if (holding && status.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                HoldingTag(status)
+                if (origin != null) Quiet(origin)
+            }
+        } else {
+            val line = listOfNotNull(status.takeIf { it.isNotEmpty() }, origin).joinToString(" · ")
+            if (line.isNotEmpty()) Quiet(line)
         }
         rule.progress?.let { progress ->
             Meter(
                 (progress.value / progress.limit).toFloat(),
                 Modifier.padding(top = 5.dp),
-                color = if (rule.inForce) colors.brass else colors.tide,
+                color = if (rule.inForce) colors.sun else colors.ink,
             )
         }
     }
@@ -412,7 +435,7 @@ fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean =
 
 /** Something wrong that the person can fix, said once, with the way to fix it. */
 @Composable
-fun Notice(title: String, detail: String, action: String, color: Color = colors.flare, onClick: () -> Unit) {
+fun Notice(title: String, detail: String, action: String, color: Color = colors.pink, onClick: () -> Unit) {
     Column(Modifier.padding(top = 24.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = KilljoyType.strong, color = color)
         Text(detail, style = KilljoyType.small, color = colors.ink)

@@ -1,5 +1,6 @@
 package day.killjoy.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -60,7 +61,7 @@ fun CreateAccountScreen(nav: Nav) {
         onBack = nav::back,
         footer = {
             error?.let {
-                Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
+                ErrorText(it, Modifier.padding(bottom = 12.dp))
             }
             PrimaryButton(if (busy) "Creating account…" else "Create account", enabled = canSubmit) {
                 busy = true
@@ -85,7 +86,7 @@ fun CreateAccountScreen(nav: Nav) {
         Text(
             "Creates a new account on a relay with this phone as the first device. All synced data is encrypted on this phone first.",
             style = KilljoyType.body,
-            color = colors.fog,
+            color = colors.soft,
         )
         Gap(20.dp)
         OutlinedTextField(
@@ -113,13 +114,13 @@ fun CreateAccountScreen(nav: Nav) {
             onValueChange = { signupToken = it.take(128); error = null },
             singleLine = true,
             label = { Text("Signup token") },
-            placeholder = { Text("Token from your relay", color = colors.fog) },
+            placeholder = { Text("Token from your relay", color = colors.soft) },
             supportingText = { Text("Required if your relay uses invite-only signups.") },
             visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
         )
-        TextAction(if (showToken) "Hide token" else "Show token", color = colors.fog) { showToken = !showToken }
+        TextAction(if (showToken) "Hide token" else "Show token", color = colors.soft) { showToken = !showToken }
     }
 }
 
@@ -216,7 +217,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                     Setup.finish(context)
                     nav.reset(Route.Settings, Route.Devices)
                 }
-                TextAction("Go to Today", color = colors.fog) {
+                TextAction("Go to Today", color = colors.soft) {
                     Setup.finish(context)
                     nav.reset(Route.Today)
                 }
@@ -236,9 +237,9 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
             onBack = nav::back,
             footer = {
                 error?.let {
-                    Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
+                    ErrorText(it, Modifier.padding(bottom = 12.dp))
                 }
-                TextAction(if (asPerson) "Cancel" else "Cancel pairing", color = colors.fog) { if (!busy) cancel() }
+                TextAction(if (asPerson) "Cancel" else "Cancel pairing", color = colors.soft) { if (!busy) cancel() }
             },
         ) {
             val left = (state.expiresAt - now).coerceAtLeast(0L)
@@ -246,19 +247,19 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                 Text(
                     "Invitation sent. Ask the person who invited you to open \"Add a person\" and tap \"Admit person\" (or run killjoy person admit).",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(16.dp)
                 Text(
                     if (left > 0L) "Waiting to be admitted. Expires in ${timeLeft(left)}." else "Invitation expired.",
                     style = KilljoyType.strong,
-                    color = if (left > 0L) colors.tide else colors.flare,
+                    color = if (left > 0L || error != null) colors.ink else colors.pink,
                 )
             } else {
                 Text(
                     "On a device already on your account, open \"Link device, app, or agent\" (or run killjoy pair accept) and enter this code:",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(28.dp)
                 Text(
@@ -270,7 +271,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                 Text(
                     if (left > 0L) "Waiting for the other device. Expires in ${timeLeft(left)}." else "Code expired.",
                     style = KilljoyType.strong,
-                    color = if (left > 0L) colors.tide else colors.flare,
+                    color = if (left > 0L || error != null) colors.ink else colors.pink,
                 )
             }
             Gap(20.dp)
@@ -287,7 +288,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
             footer = {
                 val failure = error ?: (state as? PairingStateView.Failed)?.reason?.let(AccountWords::friendlyError)
                 failure?.let {
-                    Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
+                    ErrorText(it, Modifier.padding(bottom = 12.dp))
                 }
                 val ready = !busy && deviceName.isNotBlank() && relay.isNotBlank() &&
                     (!asPerson || AccountWords.isCompletePairingCode(invitation))
@@ -310,7 +311,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                     "Link this phone to an existing Killjoy account. You'll get a code to enter on another linked device."
                 },
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             notice?.let {
                 Gap(12.dp)
@@ -322,7 +323,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                     value = invitation,
                     onValueChange = { invitation = it.take(24); error = null },
                     label = { Text("Invitation code") },
-                    placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.fog) },
+                    placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.soft) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
@@ -364,7 +365,7 @@ fun RemovedDeviceNotice(
     onJoinAsPerson: (() -> Unit)? = null,
 ) {
     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("This phone was removed from your account", style = KilljoyType.strong, color = colors.flare)
+        Text("This phone was removed from your account", style = KilljoyType.strong, color = colors.pink)
         Text(
             "Existing rules still apply and usage is still tracked locally, but syncing is stopped.",
             style = KilljoyType.small,
@@ -377,7 +378,7 @@ fun RemovedDeviceNotice(
                 "To rejoin, generate a pairing code here and enter it on another device on the account."
             },
             style = KilljoyType.small,
-            color = colors.fog,
+            color = colors.soft,
         )
         if (onSignIn != null) {
             TextAction("Sign in to rejoin", onClick = onSignIn)
@@ -390,7 +391,7 @@ fun RemovedDeviceNotice(
             Text(
                 "If this was your only device, ask the account admin for a new invitation to join as a new person.",
                 style = KilljoyType.small,
-                color = colors.fog,
+                color = colors.soft,
             )
             TextAction("Join as a new person", onClick = onJoinAsPerson)
         }
@@ -400,11 +401,11 @@ fun RemovedDeviceNotice(
 /** The one line every screen shows while this phone is off its account. */
 @Composable
 fun RemovedBanner(onOpen: () -> Unit) {
-    Column {
+    Column(Modifier.background(colors.pinkSoft)) {
         Text(
-            "Removed from account. Rules still apply. Tap to rejoin.",
+            "Removed from your account; rules still apply, tap to rejoin.",
             style = KilljoyType.small,
-            color = colors.flare,
+            color = colors.pink,
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClickLabel = "Rejoin account", role = Role.Button, onClick = onOpen)

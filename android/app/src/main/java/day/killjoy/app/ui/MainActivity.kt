@@ -237,7 +237,7 @@ private fun TabBar(nav: Nav, frame: Frame?) {
                     Text(
                         name,
                         style = KilljoyType.strong,
-                        color = if (selected) colors.ink else colors.fog,
+                        color = if (selected) colors.ink else colors.soft,
                         modifier = if (route == Route.Proposals) {
                             Modifier.semantics { contentDescription = if (waiting == 0) label else "$label, $waiting waiting" }
                         } else {
@@ -249,7 +249,7 @@ private fun TabBar(nav: Nav, frame: Frame?) {
                             .padding(top = 5.dp)
                             .width(18.dp)
                             .height(3.dp)
-                            .background(if (selected) colors.brass else colors.page),
+                            .background(if (selected) colors.ink else colors.page),
                     )
                 }
             }

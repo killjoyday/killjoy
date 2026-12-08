@@ -3,6 +3,7 @@ package day.killjoy.app.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,9 +44,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -58,7 +64,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,7 +100,8 @@ fun Page(
             Text(
                 "Back",
                 style = KilljoyType.label,
-                color = colors.tide,
+                color = colors.ink,
+                textDecoration = TextDecoration.Underline,
                 modifier = Modifier
                     .padding(start = Gutter - 12.dp, top = 4.dp)
                     .clip(Corner)
@@ -135,7 +145,61 @@ fun Heading(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun Quiet(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = KilljoyType.small, color = colors.fog, modifier = modifier)
+    Text(text, style = KilljoyType.small, color = colors.soft, modifier = modifier)
+}
+
+/**
+ * A rule's holding state, marked with a `sun` fill behind the state word like a
+ * highlighter. Text on `sun` is always night ink (`#17102B`) in both themes.
+ */
+@Composable
+fun HoldingTag(text: String, modifier: Modifier = Modifier, style: TextStyle = KilljoyType.small) {
+    Box(
+        modifier
+            .background(colors.sun, RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(text, style = style.copy(fontWeight = FontWeight(600)), color = Night)
+    }
+}
+
+/** An error message on the `pink-soft` ground. */
+@Composable
+fun ErrorText(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .background(colors.pinkSoft, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(text, style = KilljoyType.small, color = colors.pink)
+    }
+}
+
+/**
+ * The Killjoy mark (the Stamp): a filled disc with a sad face, drawn from the
+ * `BIG` geometry in `scripts/icons.mjs` on a 32-unit grid.
+ */
+@Composable
+fun Stamp(size: Dp, modifier: Modifier = Modifier, disc: Color = colors.sun, face: Color = Night) {
+    Canvas(modifier.size(size)) {
+        val s = this.size.minDimension / 32f
+        drawCircle(disc, radius = 14f * s, center = Offset(16f * s, 16f * s))
+        drawCircle(face, radius = 1.95f * s, center = Offset(11.2f * s, 13.2f * s))
+        drawCircle(face, radius = 1.95f * s, center = Offset(20.8f * s, 13.2f * s))
+        // Arc of radius 6.6 from (10.8, 22.2) to (21.2, 22.2), centre below at (16, 26.2645).
+        val mr = 6.6f
+        val cy = 22.2f + kotlin.math.sqrt(mr * mr - 5.2f * 5.2f)
+        drawArc(
+            color = face,
+            startAngle = 218.012f,
+            sweepAngle = 103.976f,
+            useCenter = false,
+            topLeft = Offset((16f - mr) * s, (cy - mr) * s),
+            size = Size(2f * mr * s, 2f * mr * s),
+            style = Stroke(width = 2.6f * s, cap = StrokeCap.Round),
+        )
+    }
 }
 
 @Composable
@@ -156,16 +220,17 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, enabled: Boolean 
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = KilljoyType.strong, color = if (enabled) colors.page else colors.fog)
+        Text(text, style = KilljoyType.strong, color = if (enabled) colors.page else colors.soft)
     }
 }
 
 @Composable
-fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = colors.tide, onClick: () -> Unit) {
+fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = colors.ink, onClick: () -> Unit) {
     Text(
         text,
         style = KilljoyType.label,
         color = color,
+        textDecoration = TextDecoration.Underline,
         modifier = modifier
             .clip(Corner)
             .clickable(role = Role.Button, onClick = onClick)
@@ -185,7 +250,7 @@ fun HoldButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val done by rememberUpdatedState(onDone)
-    val fill = colors.brass
+    val fill = colors.sun
     val base = if (enabled) colors.ink else colors.line
     Box(
         modifier
@@ -219,11 +284,28 @@ fun HoldButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
                     filling.cancel()
                     scope.launch { progress.animateTo(0f, tween(180)) }
                 })
-            }
-            .padding(horizontal = 20.dp),
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = KilljoyType.strong, color = if (enabled) colors.page else colors.fog)
+        Text(
+            text,
+            style = KilljoyType.strong,
+            color = if (enabled) colors.page else colors.soft,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        if (enabled && progress.value > 0f) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        clipRect(right = size.width * progress.value) { this@drawWithContent.drawContent() }
+                    }
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text, style = KilljoyType.strong, color = Night)
+            }
+        }
     }
 }
 
@@ -319,9 +401,9 @@ fun Option(title: String, detail: String, selected: Boolean, onClick: () -> Unit
                 .clearAndSetSemantics { contentDescription = "$title, $detail" },
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            val ring = if (selected) colors.tide else colors.fog
+            val ring = if (selected) colors.ink else colors.soft
             Box(Modifier.padding(top = 3.dp).size(18.dp).border(2.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
-                if (selected) Box(Modifier.size(8.dp).background(colors.tide, CircleShape))
+                if (selected) Box(Modifier.size(8.dp).background(colors.ink, CircleShape))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = KilljoyType.strong, color = colors.ink)
@@ -334,7 +416,7 @@ fun Option(title: String, detail: String, selected: Boolean, onClick: () -> Unit
 
 /** A thin line showing how much of a limit is used. */
 @Composable
-fun Meter(fraction: Float, modifier: Modifier = Modifier, color: Color = colors.tide) {
+fun Meter(fraction: Float, modifier: Modifier = Modifier, color: Color = colors.ink) {
     val track = colors.line
     Box(
         modifier.fillMaxWidth().height(4.dp).drawBehind {
@@ -388,7 +470,7 @@ fun AppRow(
 
 /** A label and its value on one line, read out together by TalkBack. */
 @Composable
-fun Fact(label: String, value: String, valueColor: Color = colors.fog) {
+fun Fact(label: String, value: String, valueColor: Color = colors.soft) {
     Row(
         Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),

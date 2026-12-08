@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -189,7 +190,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             Text(
                 problem ?: words.removal(built, now),
                 style = KilljoyType.small,
-                color = if (problem != null) colors.flare else colors.fog,
+                color = if (problem != null) colors.pink else colors.soft,
                 modifier = Modifier.padding(top = 6.dp),
             )
         },
@@ -245,7 +246,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                     draft = draft.copy(schedules = draft.schedules.toMutableList().also { it[index] = changed })
                 }
                 if (draft.schedules.size > 1) {
-                    TextAction("Remove schedule", color = colors.fog) {
+                    TextAction("Remove schedule", color = colors.soft) {
                         draft = draft.copy(schedules = draft.schedules.filterIndexed { at, _ -> at != index })
                     }
                 }
@@ -324,7 +325,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 Text(
                     "Once you request removal, the rule stays active for this long before ending.",
                     style = KilljoyType.small,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(12.dp)
                 ChipRow {
@@ -345,7 +346,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             value = draft.name,
             onValueChange = { draft = draft.copy(name = it.take(60)) },
             label = { Text("Name") },
-            placeholder = { Text(words.title(built.copy(name = ""), now), color = colors.fog) },
+            placeholder = { Text(words.title(built.copy(name = ""), now), color = colors.soft) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
@@ -356,7 +357,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             Text(
                 checked.getOrNull() ?: problem.orEmpty(),
                 style = KilljoyType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp),
-                color = colors.fog,
+                color = colors.soft,
             )
         }
     }
@@ -480,9 +481,9 @@ private fun ScopeControls(
                     val needsGps = mapCircles.isNotEmpty()
                     if (needsGps && !ContextObserver.hasLocationPermission(context)) {
                         Text(
-                            "Location access is off — this rule will fail closed (stay strict) until allowed.",
+                            "Location access is off, so this rule fails closed until you allow it.",
                             style = KilljoyType.small,
-                            color = colors.brass,
+                            color = colors.ink,
                         )
                         TextAction("Allow location access") { requestLocationPerm() }
                     }
@@ -528,7 +529,7 @@ private fun ScopeControls(
                     onChange(draft.copy(onlyNetwork = net.copy(ssid = it.take(64))))
                 },
                 label = { Text("Wi-Fi network name (SSID)") },
-                placeholder = { Text("OfficeWiFi", color = colors.fog) },
+                placeholder = { Text("OfficeWiFi", color = colors.soft) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -732,7 +733,7 @@ private fun KeepUntilControls(keep: Long, now: Long, onChange: (Long) -> Unit) {
                     choosing = false
                 }
             },
-            dismissButton = { TextAction("Cancel", Modifier.padding(horizontal = 16.dp), color = colors.fog) { choosing = false } },
+            dismissButton = { TextAction("Cancel", Modifier.padding(horizontal = 16.dp), color = colors.soft) { choosing = false } },
         ) {
             DatePicker(state, showModeToggle = false)
         }
@@ -935,7 +936,7 @@ private fun TimeDialog(minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit
         ) {
             TimePicker(state)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TextAction("Cancel", color = colors.fog, onClick = onDismiss)
+                TextAction("Cancel", color = colors.soft, onClick = onDismiss)
                 TextAction("Set") { onPick(state.hour * 60 + state.minute) }
             }
         }
@@ -1004,7 +1005,7 @@ fun AppPicker(
         },
     ) {
         Text(title, style = KilljoyType.headline, color = colors.ink, modifier = Modifier.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 12.dp))
-        if (note != null) Text(note, style = KilljoyType.small, color = colors.fog, modifier = Modifier.padding(bottom = 12.dp))
+        if (note != null) Text(note, style = KilljoyType.small, color = colors.soft, modifier = Modifier.padding(bottom = 12.dp))
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
@@ -1162,7 +1163,7 @@ fun AppPicker(
                                 else -> ""
                             },
                             style = KilljoyType.label,
-                            color = if (selected) colors.tide else colors.fog,
+                            color = if (selected) colors.ink else colors.soft,
                             maxLines = 1,
                             overflow = TextOverflow.Clip,
                         )
@@ -1224,7 +1225,7 @@ private fun KindRow(
                     else -> ""
                 },
                 style = KilljoyType.label,
-                color = if (chosen && !included) colors.tide else colors.fog,
+                color = if (chosen && !included) colors.ink else colors.soft,
             )
         }
         if (more != null) {
@@ -1232,7 +1233,8 @@ private fun KindRow(
             Text(
                 if (more == 1) "1 subcategory" else "$more subcategories",
                 style = KilljoyType.label,
-                color = colors.tide,
+                color = colors.ink,
+                textDecoration = TextDecoration.Underline,
                 modifier = Modifier
                     .padding(start = 12.dp)
                     .clip(RoundedCornerShape(12.dp))

@@ -77,7 +77,7 @@ fun DevicesScreen(nav: Nav) {
             Text(
                 "Only this phone is set up. Link an account to sync rules and limits across devices.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             Gap(20.dp)
             PrimaryButton("Account and sign-in") { nav.go(Route.Account) }
@@ -100,7 +100,7 @@ fun DevicesScreen(nav: Nav) {
             Fact("Relay", AccountWords.relayHost(account.relay))
             if (!account.connected && status.relayError != null) {
                 Gap(4.dp)
-                Text(AccountWords.friendlyError(status.relayError), style = KilljoyType.small, color = colors.flare)
+                ErrorText(AccountWords.friendlyError(status.relayError))
             }
             Gap(8.dp)
             Divider()
@@ -139,10 +139,10 @@ fun DevicesScreen(nav: Nav) {
 
 @Composable
 internal fun toneColor(tone: SyncTone) = when (tone) {
-    SyncTone.Quiet -> colors.fog
-    SyncTone.Active -> colors.tide
-    SyncTone.Warn -> colors.brass
-    SyncTone.Alert -> colors.flare
+    SyncTone.Quiet -> colors.soft
+    SyncTone.Active -> colors.ink
+    SyncTone.Warn -> colors.ink
+    SyncTone.Alert -> colors.pink
 }
 
 @Composable
@@ -160,7 +160,7 @@ private fun ClientRow(client: DeviceInfoView, now: Long, whose: String?, onClick
             Text(
                 client.name.ifBlank { client.id },
                 style = KilljoyType.strong,
-                color = if (ended == null) colors.ink else colors.fog,
+                color = if (ended == null) colors.ink else colors.soft,
                 modifier = Modifier.weight(1f),
             )
             val tag = when {
@@ -172,9 +172,9 @@ private fun ClientRow(client: DeviceInfoView, now: Long, whose: String?, onClick
                 tag,
                 style = KilljoyType.small,
                 color = when {
-                    ended != null -> colors.flare
-                    client.thisDevice -> colors.tide
-                    else -> colors.fog
+                    ended != null -> colors.soft
+                    client.thisDevice -> colors.ink
+                    else -> colors.soft
                 },
             )
         }
@@ -227,14 +227,14 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
                 else -> "Linked $kind."
             },
             style = KilljoyType.body,
-            color = if (ended != null) colors.flare else colors.fog,
+            color = colors.soft,
         )
 
         Heading("Permissions")
         Text(
             client.access ?: if (client.kind == "device") "Full device access." else "Permissions not synced yet.",
             style = KilljoyType.body,
-            color = if (ended == null) colors.ink else colors.fog,
+            color = if (ended == null) colors.ink else colors.soft,
         )
         if (client.kind != "device" || client.expiresAt != null) {
             Gap(6.dp)
@@ -251,7 +251,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         Gap(16.dp)
         Divider()
         Gap(8.dp)
-        Fact("Status", ended ?: "Active", if (ended == null) colors.fog else colors.flare)
+        Fact("Status", ended ?: "Active", if (ended == null || error != null) colors.soft else colors.pink)
         Fact("Owner", People.owner(status.personId, client, data.clients))
         if (client.kind == "device") Fact("Last seen", AccountWords.lastSeen(client.lastHeartbeat, now))
         client.capabilities?.let { caps ->
@@ -280,7 +280,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
             )
             error?.let {
                 Gap(10.dp)
-                Text(it, style = KilljoyType.small, color = colors.flare)
+                ErrorText(it)
             }
             Gap(16.dp)
             HoldButton(text = if (busy) "Removing…" else "Hold to remove", enabled = !busy) {
@@ -329,7 +329,7 @@ fun AdmitScreen(nav: Nav) {
                     "Access is limited to the permissions you granted. You can review or revoke it anytime under Devices, apps, and agents."
                 },
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
         }
         return
@@ -342,7 +342,7 @@ fun AdmitScreen(nav: Nav) {
             title = "Link device, app, or agent",
             onBack = nav::back,
             footer = {
-                error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+                error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
                 PrimaryButton(if (busy) "Checking code…" else "Continue", enabled = !busy && AccountWords.isCompletePairingCode(cleaned)) {
                     busy = true
                     error = null
@@ -354,13 +354,13 @@ fun AdmitScreen(nav: Nav) {
                 }
             },
         ) {
-            Text("Enter the pairing code. You'll review what it is before granting access.", style = KilljoyType.body, color = colors.fog)
+            Text("Enter the pairing code. You'll review what it is before granting access.", style = KilljoyType.body, color = colors.soft)
             Gap(16.dp)
             OutlinedTextField(
                 value = code,
                 onValueChange = { code = it.take(24); error = null },
                 label = { Text("Pairing code") },
-                placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.fog) },
+                placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.soft) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
@@ -375,7 +375,7 @@ fun AdmitScreen(nav: Nav) {
             title = "Link $name",
             onBack = { preview = null },
             footer = {
-                error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+                error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
                 PrimaryButton(if (busy) "Linking…" else "Link device", enabled = !busy) {
                     busy = true
                     error = null
@@ -444,7 +444,7 @@ private fun GrantScreen(
         title = "Link $name",
         onBack = onBack,
         footer = {
-            error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+            error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
             PrimaryButton(if (busy) "Linking…" else "Allow $kind", enabled = !busy) { onAllow(draft) }
         },
     ) {
@@ -457,7 +457,7 @@ private fun GrantScreen(
                 "Apps can send their own events and propose changes. Only grant extra permissions if needed."
             },
             style = KilljoyType.body,
-            color = colors.fog,
+            color = colors.soft,
         )
 
         Heading("Access", Modifier.semantics { heading() })
@@ -526,8 +526,8 @@ fun Check(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
         Box(
             Modifier
                 .size(18.dp)
-                .border(2.dp, if (checked) colors.tide else colors.fog, shape)
-                .then(if (checked) Modifier.padding(4.dp).background(colors.tide, shape) else Modifier),
+                .border(2.dp, if (checked) colors.ink else colors.soft, shape)
+                .then(if (checked) Modifier.padding(4.dp).background(colors.ink, shape) else Modifier),
         )
         Text(title, style = KilljoyType.body, color = colors.ink, modifier = Modifier.weight(1f))
     }

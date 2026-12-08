@@ -238,4 +238,19 @@ class RuleStatusTest {
             placeZoneSummary(PlaceZoneInput.Wifi("OfficeWiFi")),
         )
     }
+
+    @Test
+    fun blockScreenOriginLineSaysWhoSetTheRuleAndWhen() {
+        val own = view(draft = draft()).copy(fromThisDevice = true, senderName = null, addedAt = now - 5 * 86_400_000L)
+        assertEquals("You set this rule on ${dayOfYear(own.addedAt, now)}.", ruleOriginLine(own, names, now))
+
+        val fromOtherDevice = view(draft = draft()).copy(fromThisDevice = false, senderName = "laptop", addedAt = now)
+        assertEquals("You set this rule on laptop today.", ruleOriginLine(fromOtherDevice, names, now))
+
+        val fromPartner = view(draft = draft(), ownerId = "p_partner").copy(addedAt = now - 86_400_000L)
+        assertEquals("Another person set this rule yesterday.", ruleOriginLine(fromPartner, names, now))
+
+        val missing = view(draft = draft(), missingFrom = "Work laptop")
+        assertEquals(null, ruleOriginLine(missing, names, now))
+    }
 }

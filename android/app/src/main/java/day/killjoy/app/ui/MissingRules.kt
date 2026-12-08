@@ -122,7 +122,7 @@ fun MissingRulesScreen(nav: Nav) {
             }
             error?.let {
                 Gap(10.dp)
-                Text(it, style = KilljoyType.small, color = colors.flare)
+                ErrorText(it)
             }
             Gap(16.dp)
             HoldButton(text = if (busy) "Submitting…" else "Hold to abandon rules", enabled = !busy) {
@@ -145,7 +145,7 @@ fun MissingRulesScreen(nav: Nav) {
             Gap(8.dp)
             Text(ReleaseWords.why(m), style = KilljoyType.body, color = colors.ink)
             Gap(8.dp)
-            Text(ReleaseWords.state(m, now), style = KilljoyType.body, color = colors.fog)
+            Text(ReleaseWords.state(m, now), style = KilljoyType.body, color = colors.soft)
             if (canAct && m.releasedAt == null && m.canGiveUp) {
                 Gap(12.dp)
                 PrimaryButton("Abandon missing rules") {
@@ -167,7 +167,7 @@ fun MissingRulesScreen(nav: Nav) {
         }
         error?.let {
             Gap(10.dp)
-            Text(it, style = KilljoyType.small, color = colors.flare)
+            ErrorText(it)
         }
     }
 }

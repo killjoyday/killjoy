@@ -195,7 +195,7 @@ fun PlacesScreen(nav: Nav) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .border(1.dp, colors.line, RoundedCornerShape(14.dp))
-                .background(colors.tideSoft.copy(alpha = 0.16f))
+                .background(colors.wash)
                 .padding(16.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,7 +206,7 @@ fun PlacesScreen(nav: Nav) {
                 ) {
                     Text("Right now", style = KilljoyType.strong, color = colors.ink)
                     if (insidePlaces.isNotEmpty()) {
-                        StatusBadge("At ${joined(insidePlaces, limit = 2)}", colors.tide, colors.tideSoft)
+                        StatusBadge("At ${joined(insidePlaces, limit = 2)}", colors.ink, colors.page)
                     } else {
                         Quiet("Outside saved places")
                     }
@@ -217,11 +217,11 @@ fun PlacesScreen(nav: Nav) {
                     wifiEntry.isNullOrBlank() -> "Not on Wi-Fi"
                     else -> wifiEntry
                 }
-                Fact("Wi-Fi", wifiLabel, if (!wifiEntry.isNullOrBlank()) colors.ink else colors.fog)
+                Fact("Wi-Fi", wifiLabel, if (!wifiEntry.isNullOrBlank()) colors.ink else colors.soft)
                 Fact(
                     "Focus mode",
                     if (focusEntry == "dnd") "Do Not Disturb on" else "Off",
-                    if (focusEntry == "dnd") colors.brass else colors.fog,
+                    if (focusEntry == "dnd") colors.ink else colors.soft,
                 )
                 val locationLabel = when {
                     !hasLoc -> "Permission off"
@@ -237,9 +237,9 @@ fun PlacesScreen(nav: Nav) {
                     "Location",
                     locationLabel,
                     when {
-                        !hasLoc || !locEnabled -> colors.flare
-                        userLoc != null -> colors.tide
-                        else -> colors.fog
+                        (!hasLoc || !locEnabled) && error == null && confirmingRemove == null -> colors.pink
+                        userLoc != null -> colors.ink
+                        else -> colors.soft
                     },
                 )
                 if (!hasFine) {
@@ -268,6 +268,7 @@ fun PlacesScreen(nav: Nav) {
                 zone = zoneView.zone,
                 ruleCount = place.ruleCount,
                 busy = busy,
+                highlightRemove = error == null,
                 onConfirm = { removeZone(place.name, zoneView.zone) },
                 onCancel = { confirmingRemove = null },
             )
@@ -275,7 +276,7 @@ fun PlacesScreen(nav: Nav) {
 
         error?.let {
             Gap(12.dp)
-            Text(it, style = KilljoyType.small, color = colors.flare)
+            ErrorText(it)
         }
 
         Heading("Saved places")
@@ -286,7 +287,7 @@ fun PlacesScreen(nav: Nav) {
                 Text(
                     "No places yet. Each saved place is a set of one or more areas (latitude, longitude, and radius) demarcated on the map, with optional Wi-Fi matching.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(12.dp)
                 Quiet("Quick start:")
@@ -350,7 +351,7 @@ private fun PlaceCard(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, if (place.inside) colors.tide.copy(alpha = 0.55f) else colors.line, RoundedCornerShape(14.dp))
+            .border(1.dp, if (place.inside) colors.lineStrong else colors.line, RoundedCornerShape(14.dp))
             .padding(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -375,7 +376,7 @@ private fun PlaceCard(
                     Quiet(parts.joinToString(" · "))
                 }
                 if (place.inside) {
-                    StatusBadge("Here now", colors.tide, colors.tideSoft)
+                    StatusBadge("Here now", colors.ink, colors.wash)
                 }
             }
 
@@ -725,7 +726,7 @@ private fun PlaceMapEditor(
         onBack = onClose,
         footer = {
             error?.let {
-                Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 8.dp))
+                ErrorText(it, Modifier.padding(bottom = 8.dp))
             }
             if (isExisting) {
                 PrimaryButton("Done", enabled = !busy, onClick = onClose)
@@ -748,7 +749,7 @@ private fun PlaceMapEditor(
                 value = name,
                 onValueChange = { name = it.take(40); error = null },
                 label = { Text("Place name") },
-                placeholder = { Text("Home, Office, Gym…", color = colors.fog) },
+                placeholder = { Text("Home, Office, Gym…", color = colors.soft) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
@@ -775,7 +776,7 @@ private fun PlaceMapEditor(
                 value = searchQuery,
                 onValueChange = { searchQuery = it.take(120); if (it.isBlank()) searchResults = emptyList() },
                 label = { Text("Search address or place") },
-                placeholder = { Text("Street, suburb, or landmark", color = colors.fog) },
+                placeholder = { Text("Street, suburb, or landmark", color = colors.soft) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { runSearch() }),
@@ -853,7 +854,7 @@ private fun PlaceMapEditor(
             }
         }
         statusNote?.let {
-            Text(it, style = KilljoyType.small, color = colors.tide, modifier = Modifier.padding(top = 4.dp))
+            Text(it, style = KilljoyType.small, color = colors.ink, modifier = Modifier.padding(top = 4.dp))
         }
 
         // Radius presets + smooth slider
@@ -871,8 +872,8 @@ private fun PlaceMapEditor(
             value = radiusToSlider(radiusM),
             onValueChange = { radiusM = sliderToRadius(it) },
             colors = SliderDefaults.colors(
-                thumbColor = colors.brass,
-                activeTrackColor = colors.brass,
+                thumbColor = colors.ink,
+                activeTrackColor = colors.ink,
                 inactiveTrackColor = colors.line,
             ),
             modifier = Modifier
@@ -893,7 +894,7 @@ private fun PlaceMapEditor(
                 ) {
                     if (!busy) addActiveCircle()
                 }
-                TextAction("Clear pin", color = colors.fog) {
+                TextAction("Clear pin", color = colors.soft) {
                     activeLat = null
                     activeLon = null
                     latInput = ""
@@ -911,6 +912,7 @@ private fun PlaceMapEditor(
                     zone = zoneView.zone,
                     ruleCount = existingPlace?.ruleCount ?: 0u,
                     busy = busy,
+                    highlightRemove = error == null,
                     onConfirm = { removeSavedZone(zoneView.zone) },
                     onCancel = { confirmingRemove = null },
                 )
@@ -950,12 +952,12 @@ private fun PlaceMapEditor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircleZoneGlyph(colors.tide)
+                    CircleZoneGlyph(colors.ink)
                     Column(Modifier.weight(1f)) {
                         Text("Area ${index + 1} · ${formatRadius(circle.radiusM)}", style = KilljoyType.strong, color = colors.ink)
                         Quiet(formatCoords(circle.lat, circle.lon))
                     }
-                    TextAction("Remove", color = colors.fog) { stagedCircles.removeAt(index) }
+                    TextAction("Remove", color = colors.soft) { stagedCircles.removeAt(index) }
                 }
             }
             stagedWifis.forEachIndexed { index, ssid ->
@@ -964,12 +966,12 @@ private fun PlaceMapEditor(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    WifiZoneGlyph(colors.tide)
+                    WifiZoneGlyph(colors.ink)
                     Column(Modifier.weight(1f)) {
                         Text(ssid, style = KilljoyType.strong, color = colors.ink)
                         Quiet("Wi-Fi network")
                     }
-                    TextAction("Remove", color = colors.fog) { stagedWifis.removeAt(index) }
+                    TextAction("Remove", color = colors.soft) { stagedWifis.removeAt(index) }
                 }
             }
         }
@@ -978,7 +980,7 @@ private fun PlaceMapEditor(
         Gap(8.dp)
         TextAction(
             if (showManualCoords) "Hide coordinates" else "Enter coordinates manually",
-            color = colors.fog,
+            color = colors.soft,
         ) { showManualCoords = !showManualCoords }
         if (showManualCoords) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1024,20 +1026,20 @@ private fun PlaceMapEditor(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Quiet("Tip: paste “lat, lon” from any maps app into Latitude.", Modifier.padding(top = 4.dp))
+            Quiet("You can paste “lat, lon” from a maps app into Latitude.", Modifier.padding(top = 4.dp))
         }
 
         // Optional Wi-Fi matching
         TextAction(
             if (showWifiSection) "Hide Wi-Fi option" else "Also match a Wi-Fi network (optional)",
-            color = colors.fog,
+            color = colors.soft,
         ) { showWifiSection = !showWifiSection }
         if (showWifiSection) {
             OutlinedTextField(
                 value = wifiInput,
                 onValueChange = { wifiInput = it.take(64); error = null },
                 label = { Text("Wi-Fi network name (SSID)") },
-                placeholder = { Text("OfficeWiFi", color = colors.fog) },
+                placeholder = { Text("OfficeWiFi", color = colors.soft) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
@@ -1063,6 +1065,7 @@ private fun RemoveZoneConfirmationCard(
     zone: PlaceZoneInput,
     ruleCount: UInt,
     busy: Boolean,
+    highlightRemove: Boolean = true,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -1070,7 +1073,7 @@ private fun RemoveZoneConfirmationCard(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, colors.flare.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .border(1.dp, colors.line, RoundedCornerShape(14.dp))
             .padding(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1082,10 +1085,10 @@ private fun RemoveZoneConfirmationCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TextAction(if (busy) "Removing…" else "Remove", color = colors.flare) {
+                TextAction(if (busy) "Removing…" else "Remove", color = if (highlightRemove) colors.pink else colors.ink) {
                     if (!busy) onConfirm()
                 }
-                TextAction("Cancel", color = colors.fog, onClick = onCancel)
+                TextAction("Cancel", color = colors.soft, onClick = onCancel)
             }
         }
     }
@@ -1098,7 +1101,7 @@ private fun ZoneRow(
     onSelect: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
-    val activeColor = if (zoneView.matched) colors.tide else colors.fog
+    val activeColor = if (zoneView.matched) colors.ink else colors.soft
     Row(
         Modifier
             .fillMaxWidth()
@@ -1137,17 +1140,17 @@ private fun ZoneRow(
                 Text(
                     "Removing in ${timeLeft(removing - now)}",
                     style = KilljoyType.small,
-                    color = colors.brass,
+                    color = colors.ink,
                 )
             } else if (zoneView.matched) {
-                Text("Matched now", style = KilljoyType.small, color = colors.tide)
+                Text("Matched now", style = KilljoyType.small, color = colors.ink)
             }
         }
         if (zoneView.removingAt == null) {
             Text(
                 "Remove",
                 style = KilljoyType.label,
-                color = colors.fog,
+                color = colors.soft,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClick = onRemove)

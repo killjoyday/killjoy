@@ -100,15 +100,15 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
             data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it, now) } ?: stop.ruleName.ifBlank { "a rule" }
         }
         Gap(20.dp)
-        Text(
-            when {
-                exempt -> "Always allowed. Killjoy never blocks this app."
-                holding.isNotEmpty() -> "Active rules: ${joined(holding)}."
-                else -> "Not restricted."
-            },
-            style = KilljoyType.strong,
-            color = if (holding.isNotEmpty() && !exempt) colors.brass else colors.fog,
-        )
+        if (holding.isNotEmpty() && !exempt) {
+            HoldingTag("Active rules: ${joined(holding)}", style = KilljoyType.strong)
+        } else {
+            Text(
+                if (exempt) "Always allowed. Killjoy never blocks this app." else "Not restricted.",
+                style = KilljoyType.strong,
+                color = colors.soft,
+            )
+        }
         Gap(12.dp)
         Fact(
             if (data.multiDevice) "Today (all devices)" else "Today",

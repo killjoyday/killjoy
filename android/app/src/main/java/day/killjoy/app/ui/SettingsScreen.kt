@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,13 +78,14 @@ fun SettingsScreen(nav: Nav) {
         Text("Account and devices", style = KilljoyType.title, color = colors.ink, modifier = Modifier.padding(bottom = 10.dp))
         val status = accountData?.status
         val account = status?.account
+        var pinkUsed = false
         when {
             status == null -> Quiet("Loading…")
             account == null -> {
                 Text(
                     "This phone isn't linked to an account. Link one to sync rules and limits across your devices.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 if (accountData.hasBlocks) {
                     Gap(8.dp)
@@ -95,6 +97,7 @@ fun SettingsScreen(nav: Nav) {
                 TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
+                pinkUsed = true
                 RemovedDeviceNotice(
                     onSignIn = { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) },
                     onRejoin = { nav.go(Route.JoinAccount) },
@@ -104,11 +107,12 @@ fun SettingsScreen(nav: Nav) {
             else -> {
                 val activeCount = accountData.devices.count { it.valid && it.kind == "device" }
                 val (syncLabel, tone) = AccountWords.syncState(status, now)
+                if (tone == SyncTone.Alert) pinkUsed = true
                 accountData.signIn?.let { signIn ->
                     Fact(
                         "Sign-in",
                         if (signIn.signedIn) "Attached" else "Not attached",
-                        if (signIn.signedIn) colors.tide else colors.fog,
+                        if (signIn.signedIn) colors.ink else colors.soft,
                     )
                 }
                 Fact(
@@ -120,10 +124,10 @@ fun SettingsScreen(nav: Nav) {
                     "Sync",
                     syncLabel,
                     when (tone) {
-                        SyncTone.Quiet -> colors.fog
-                        SyncTone.Active -> colors.tide
-                        SyncTone.Warn -> colors.brass
-                        SyncTone.Alert -> colors.flare
+                        SyncTone.Quiet -> colors.soft
+                        SyncTone.Active -> colors.ink
+                        SyncTone.Warn -> colors.ink
+                        SyncTone.Alert -> colors.pink
                     },
                 )
                 Fact("Relay", AccountWords.relayHost(account.relay))
@@ -150,7 +154,7 @@ fun SettingsScreen(nav: Nav) {
                 placesList.size == 1 -> "1 place"
                 else -> "${placesList.size} places"
             },
-            if (insideNow.isNotEmpty()) colors.tide else colors.fog,
+            if (insideNow.isNotEmpty()) colors.ink else colors.soft,
         )
         val wifiNow = ctx?.entries?.firstOrNull { it.key == "network" }?.value ?: ServiceState.currentWifi
         Fact(
@@ -165,7 +169,7 @@ fun SettingsScreen(nav: Nav) {
         Fact(
             "Focus mode",
             if (focusNow == "dnd") "Do Not Disturb on" else "Off",
-            if (focusNow == "dnd") colors.brass else colors.fog,
+            if (focusNow == "dnd") colors.ink else colors.soft,
         )
         TextAction("Manage places and sensors") { nav.go(Route.Places) }
 
@@ -184,14 +188,21 @@ fun SettingsScreen(nav: Nav) {
                     Text(requirement.title, style = KilljoyType.strong, color = colors.ink)
                     Quiet(requirement.why)
                 }
-                Text(if (on) "On" else "Turn on", style = KilljoyType.label, color = if (on) colors.fog else colors.flare)
+                Text(
+                    if (on) "On" else "Turn on",
+                    style = KilljoyType.label,
+                    color = if (on) colors.soft else colors.ink,
+                    textDecoration = if (on) null else TextDecoration.Underline,
+                )
             }
         }
 
         Heading("This phone")
         status?.let { Fact("Name", it.deviceName) }
         val enforcing = KilljoyApp.enforcer.enforceable.isNotEmpty()
-        Fact("Rule enforcement", if (enforcing) "Active" else "Off", if (enforcing) colors.fog else colors.flare)
+        val enforcementPink = !enforcing && !pinkUsed
+        if (enforcementPink) pinkUsed = true
+        Fact("Rule enforcement", if (enforcing) "Active" else "Off", if (enforcementPink) colors.pink else colors.soft)
         Fact("Usage tracking", if (ServiceState.foregroundServiceRunning) "Active" else "Off")
         Fact("Day resets at", minuteOfDay(DAY_STARTS))
         KilljoyApp.enforcer.dialer?.let { Fact("Always allowed", Apps.label(context, it)) }
@@ -202,7 +213,7 @@ fun SettingsScreen(nav: Nav) {
         val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
         Fact("Killjoy", version)
         Fact("Rule model", "Version ${Killjoy.modelVersion}")
-        ServiceState.lastTamper?.let { Fact("Last interference", it, colors.flare) }
+        ServiceState.lastTamper?.let { Fact("Last interference", it, if (!pinkUsed) colors.pink else colors.ink) }
         Gap(8.dp)
         TextAction("Run setup again") { nav.go(Route.Onboarding) }
     }
@@ -251,7 +262,7 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
     val asking = clock.timeRelay
     if (asking != null) {
         Quiet(ClockWords.lastAnswer(clock, now))
-        TextAction("Stop syncing time with relay", color = colors.fog) { if (!busy) set(null) }
+        TextAction("Stop syncing time with relay", color = colors.soft) { if (!busy) set(null) }
     } else {
         Gap(4.dp)
         Text("Time relay", style = KilljoyType.strong, color = colors.ink)
@@ -271,5 +282,5 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
             if (!busy && relay.isNotBlank()) set(relay.trim())
         }
     }
-    error?.let { Text(AccountWords.friendlyError(it), style = KilljoyType.small, color = colors.flare) }
+    error?.let { ErrorText(AccountWords.friendlyError(it), Modifier.padding(top = 8.dp)) }
 }

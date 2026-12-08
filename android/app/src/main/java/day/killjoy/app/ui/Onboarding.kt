@@ -40,14 +40,14 @@ private val asks = listOf(
         "Import usage history",
         "Lets Killjoy load the past week of usage from Android and fill gaps if background tracking stops.",
         "Allow usage access for Killjoy on the next screen.",
-        "Optional. Without it, history starts today.",
+        "Optional; without it history starts today.",
     ),
     Ask(
         Requirement.NotificationAccess,
         "Count notifications",
         "Counts notifications per app and sees when tapping one opens an app. Notification text isn't stored.",
         "Allow notification access for Killjoy on the next screen.",
-        "Optional. Without it, notifications aren't counted.",
+        "Optional; without it notifications aren't counted.",
     ),
     Ask(
         Requirement.Notifications,
@@ -68,7 +68,7 @@ private val asks = listOf(
         "Prevent easy uninstall",
         "Prevents Killjoy from being uninstalled without turning off device admin first, and allows rules to lock the screen.",
         "Activate Killjoy as a device admin on the next screen.",
-        "Optional. Without it, Killjoy can be uninstalled at any time.",
+        "Optional; without it Killjoy can be uninstalled at any time.",
     ),
 )
 
@@ -119,18 +119,18 @@ fun Onboarding(nav: Nav) {
         step == 0 -> if (accountLinked) {
             Page(footer = { PrimaryButton("Set up Killjoy") { step = 1 } }) {
                 Gap(56.dp)
-                Text("Killjoy", style = KilljoyType.figure, color = colors.ink)
+                Text("killjoy", style = KilljoyType.wordmark, color = colors.ink)
                 Gap(16.dp)
                 Text(
-                    "Set screen time limits and schedules you can't impulsively bypass.",
+                    "You tell it when to stop you, and it does, however you feel about that at the time.",
                     style = KilljoyType.sentence,
                     color = colors.ink,
                 )
                 Gap(20.dp)
                 Text(
-                    "Rules take effect immediately and wait out your chosen delay before they can be removed.",
+                    "Rules take effect at once and wait out the delay you chose before they can be removed.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
             }
         } else {
@@ -139,22 +139,22 @@ fun Onboarding(nav: Nav) {
                     // Signing in joins the person's account, or makes one if the sign-in has none.
                     PrimaryButton("Sign in") { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) }
                     TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
-                    TextAction("Use on this phone only", color = colors.fog) { step = 1 }
+                    TextAction("Use on this phone only", color = colors.soft) { step = 1 }
                 },
             ) {
                 Gap(24.dp)
-                Text("Killjoy", style = KilljoyType.figure, color = colors.ink)
+                Text("killjoy", style = KilljoyType.wordmark, color = colors.ink)
                 Gap(12.dp)
                 Text(
-                    "Set screen time limits and schedules you can't impulsively bypass.",
+                    "You tell it when to stop you, and it does, however you feel about that at the time.",
                     style = KilljoyType.sentence,
                     color = colors.ink,
                 )
                 Gap(14.dp)
                 Text(
-                    "Rules take effect immediately and wait out your chosen delay before they can be removed.",
+                    "Rules take effect at once and wait out the delay you chose before they can be removed.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(20.dp)
                 SignInPrivacyNote()
@@ -180,7 +180,7 @@ fun Onboarding(nav: Nav) {
                                 openSettings(context, ask.requirement)
                             }
                         }
-                        TextAction("Not now", color = colors.fog) { step += 1 }
+                        TextAction("Not now", color = colors.soft) { step += 1 }
                     }
                 },
             ) {
@@ -190,11 +190,11 @@ fun Onboarding(nav: Nav) {
                 Text(ask.body, style = KilljoyType.body, color = colors.ink)
                 Gap(20.dp)
                 if (granted) {
-                    Text("Enabled", style = KilljoyType.strong, color = colors.tide)
+                    Text("Enabled", style = KilljoyType.strong, color = colors.ink)
                 } else {
-                    Text(ask.how, style = KilljoyType.body, color = colors.fog)
+                    Text(ask.how, style = KilljoyType.body, color = colors.soft)
                     Gap(8.dp)
-                    Text(ask.without, style = KilljoyType.small, color = colors.fog)
+                    Text(ask.without, style = KilljoyType.small, color = colors.soft)
                 }
             }
         }
