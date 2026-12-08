@@ -115,7 +115,7 @@ async function main() {
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(b.extUrl("app.html"), { waitUntil: "domcontentloaded" });
       await appPage.locator(".onboarding-wordmark", { hasText: "Killjoy" }).waitFor({ timeout: 15_000 });
-      await appPage.getByRole("button", { name: "Sign in" }).waitFor();
+      await appPage.getByRole("button", { name: "Sign in", exact: true }).waitFor();
       await capturePage(appPage, "first-run");
 
       await appPage.getByRole("button", { name: "Use on this browser only" }).click();
@@ -241,16 +241,18 @@ async function main() {
       await appPage.getByRole("button", { name: "Add the block" }).click();
       await appPage.getByRole("heading", { name: "Delayed retire test" }).waitFor({ timeout: 10_000 });
 
-      await appPage.getByRole("button", { name: "Retire…" }).click();
-      await appPage.getByRole("button", { name: "Ask to retire" }).click();
-      await appPage.getByRole("button", { name: "Cancel retirement" }).waitFor({ timeout: 10_000 });
-      const detailText = (await appPage.locator("body").textContent()) ?? "";
-      assert.match(detailText, /Retiring|retires/i, "pending retirement notice should show");
+      const remove = appPage.getByRole("button", { name: "Remove…", exact: true });
+      const cancelRemoval = appPage.getByRole("button", { name: "Cancel removal", exact: true });
+      await remove.click();
+      await appPage.getByRole("button", { name: "Start removal", exact: true }).click();
+      await cancelRemoval.waitFor({ timeout: 10_000 });
+      await appPage.getByText(/^Removing .+ \(in .+\)\. You can cancel before then\.$/).waitFor({ timeout: 10_000 });
       await capturePage(appPage, "rule-detail");
 
-      await appPage.getByRole("button", { name: "Cancel retirement" }).click();
-      await appPage.getByRole("button", { name: "Cancel the retirement" }).click();
-      await appPage.getByRole("button", { name: "Retire…" }).waitFor({ timeout: 10_000 });
+      await cancelRemoval.click();
+      const keepDialog = appPage.getByRole("dialog", { name: "Keep Delayed retire test?" });
+      await keepDialog.getByRole("button", { name: "Cancel removal", exact: true }).click();
+      await remove.waitFor({ timeout: 10_000 });
       console.log("PASS A5: Rule retirement honoured delay and cancelled cleanly");
 
       // 6. Popup in standalone device mode + Focus session & Lock now quick actions
@@ -278,8 +280,8 @@ async function main() {
     }
 
     // =========================================================================
-    // Part B: First run -> Sign in against local accounts Worker (email code,
-    //         check code, approve) -> Account & Devices & Settings & Popup
+    // Part B: First run -> Sign in against local accounts Worker (email code
+    //         and same-device approval) -> Account & Devices & Settings & Popup
     // =========================================================================
     {
       const profile = path.join(workDir, "profile-signin");
