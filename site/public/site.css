@@ -1,26 +1,35 @@
-/* killjoy.day. The web app's colours and type (web/src/styles.css); one column
-   of text and nothing else. No scripts, no external resources. */
+/* killjoy.day's text pages (privacy, not found): ink on paper, one column.
+   The home page has its own stylesheet, home.css. */
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  src: url('/fonts/bricolage-grotesque.woff2') format('woff2');
+  font-weight: 200 800;
+  font-stretch: 75% 100%;
+  font-style: normal;
+  font-display: swap;
+}
 
 :root {
   color-scheme: light;
-  --bg: #faf9f6;
-  --text: #1d1c1a;
-  --text-2: #57534c;
-  --text-3: #8a857c;
-  --rule: #e6e2da;
-  --accent-text: #24478f;
-  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --bg: #f3ead3;
+  --text: #17102b;
+  --text-2: #6f6650;
+  --text-3: #6f6650;
+  --rule: #d3c6a2;
+  --accent-text: #17102b;
+  --font: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #151514;
-    --text: #ebe9e4;
-    --text-2: #aaa59c;
-    --text-3: #79746c;
-    --rule: #2b2a27;
-    --accent-text: #a9bcf2;
+    --bg: #17102b;
+    --text: #f3ead3;
+    --text-2: #a79fc4;
+    --text-3: #a79fc4;
+    --rule: #3a2f5e;
+    --accent-text: #f3ead3;
   }
 }
 

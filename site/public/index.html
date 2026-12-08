@@ -2,38 +2,223 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <meta name="description" content="Killjoy is a screen time system built around commitments you make ahead of time, kept by all your devices together." />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#ffd60a" />
+    <meta name="description" content="Killjoy blocks the apps and sites you choose, at the times you choose, on your phone, your browser and your computer. It is deliberately inconvenient to turn off." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/site.css" />
+    <link rel="preload" href="/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/home.css" />
     <title>Killjoy</title>
   </head>
   <body>
-    <header>
-      <a class="name" href="/"><img src="/icon.svg" alt="" />Killjoy</a>
-    </header>
-    <main>
-      <h1>Screen time, by your rules.</h1>
-      <p class="lede">Killjoy holds you to commitments you make ahead of time. You decide the rules when you are thinking clearly; your devices keep them, together, when you aren't.</p>
+<!-- 1 -->
+<div class="hero-track" id="track">
+  <header class="hero" id="hero">
+    <div class="rays" aria-hidden="true"></div>
+    <nav class="nav" aria-label="Killjoy">
+      <svg class="face" width="34" height="34" viewBox="0 0 32 32" id="navface" aria-hidden="true"></svg>
+      <span class="word">killjoy</span>
+      <span class="sp"></span>
+      <a class="btn" href="#get">Get Killjoy</a>
+    </nav>
 
-      <h2>How it works</h2>
-      <ul>
-        <li>A small service on each device records what is in front and enforces your rules there.</li>
-        <li>The devices share one set of rules and one count, so a limit used up on the phone is used up on the laptop.</li>
-        <li>A rule can be made hard to drop: loosening it waits out the delay you chose when you made it.</li>
-        <li>What your devices record is encrypted before it leaves them.</li>
-      </ul>
+    <div class="sticker star s1" aria-hidden="true">100%<br>fun!</div>
+    <div class="sticker pill s2" aria-hidden="true">One more episode</div>
+    <div class="sticker dot s3" aria-hidden="true">LOL</div>
+    <div class="sticker pill s4" aria-hidden="true">Just 5 more mins</div>
+    <div class="sticker pill s5" aria-hidden="true">Wow</div>
+    <div class="sticker dot s6" aria-hidden="true">Free<br>time!</div>
 
-      <h2>Where it is</h2>
-      <p>Killjoy is in early development. It runs on Android, Linux and in the browser, and the apps are not published yet.</p>
-      <p>If you already have an account, the <a href="https://app.killjoy.day">web app</a> shows it from any browser, and <a href="https://accounts.killjoy.day">accounts.killjoy.day</a> is where its sign-in is managed.</p>
-      <p>An AI app you already use, such as Claude or ChatGPT, can work with your account through the connector at <a href="https://mcp.killjoy.day">mcp.killjoy.day</a>. Killjoy runs no AI of its own.</p>
-    </main>
-    <footer>
-      <a href="/privacy">Privacy</a>
-      <a href="https://app.killjoy.day">Web app</a>
-      <a href="mailto:privacy@killjoy.day">privacy@killjoy.day</a>
-    </footer>
+    <div class="stage">
+      <h1 class="shout top happy"><span>Have a</span><span>nice day</span></h1>
+      <p class="flat top sad">This is a screen time blocker.</p>
+      <div class="bigface" aria-hidden="true"><svg viewBox="-1 -1 34 34" id="bigface"></svg></div>
+      <div class="bot happy">
+        <p class="hype">Endless feeds! Autoplay! No consequences!</p>
+        <p class="hint">Scroll down ↓</p>
+      </div>
+      <div class="bot sad">
+        <p class="lede">Killjoy blocks the apps and sites you choose, at the times you choose, on your phone, your browser and your computer. It is deliberately inconvenient to turn off.</p>
+        <div class="cta"><a class="btn" href="#get">Get Killjoy</a><a class="btn ghost" href="#excuses">How it works</a></div>
+      </div>
+    </div>
+  </header>
+</div>
+
+<!-- 2 -->
+<div class="ticker" aria-hidden="true"><div class="run" id="ticker"></div></div>
+
+<!-- 3 -->
+<section class="effects">
+  <div class="wrap">
+    <p class="label on-night">Reported by people who block their feeds</p>
+    <h2>Side effects</h2>
+    <ol>
+      <li>sleep</li><li>reading</li><li>boredom</li><li>conversations with people in the same room</li>
+    </ol>
+  </div>
+  <div class="sheet" id="sheet" role="img" aria-label="A blotter sheet of faces that go from smiling on the left to frowning on the right"></div>
+  <div class="wrap"><p class="label caption">Fig. 1. Mood after installing, from left to right.</p></div>
+</section>
+
+<!-- 4 -->
+<section class="excuses" id="excuses">
+  <div class="wrap">
+    <h2 class="sec-h">What happens when you try to get around it</h2>
+    <p class="sec-p">Most blockers have an off switch, and most people find it by 11 pm. These are the usual ways out and what Killjoy does about each one.</p>
+    <ul class="rows">
+      <li class="row"><p class="said">I’ll use my laptop instead.</p><div class="reply"><span class="label">Every device</span><p>The same rules apply on your phone, your browser and your computer, and time used on one counts on the others.</p></div></li>
+      <li class="row"><p class="said">I’ll turn it off for tonight.</p><div class="reply"><span class="label">Rules that hold</span><p>You can remove a rule, but the removal takes effect after the waiting time you chose when you made it.</p></div></li>
+      <li class="row"><p class="said">I need five more minutes.</p><div class="reply"><span class="label">Ask, then wait</span><p>You can ask for more time. The answer comes after a short wait, and the screen stays blocked while you wait.</p></div></li>
+      <li class="row"><p class="said">It’s a special occasion.</p><div class="reply"><span class="label">Passes</span><p>A pass unblocks something for a set time. You decide in advance how many passes you get.</p></div></li>
+      <li class="row"><p class="said">Someone will let me off.</p><div class="reply"><span class="label">Someone else holds the key</span><p>You can make another person the keeper of a rule. Changing it then needs their approval instead of yours.</p></div></li>
+      <li class="row"><p class="said">It’s different at work.</p><div class="reply"><span class="label">Places</span><p>A rule can apply only in certain places, chosen by location or by Wi-Fi network.</p></div></li>
+      <li class="row"><p class="said">So you can see everything I do.</p><div class="reply"><span class="label">Private</span><p>No. Your usage is encrypted on your devices before it is sent anywhere, and the servers cannot read it.</p></div></li>
+    </ul>
+  </div>
+</section>
+
+<!-- 5 -->
+<section class="app" id="app">
+  <div class="wrap">
+    <h2 class="sec-h">The face shows how much of the day is left.</h2>
+    <p class="sec-p">The app is ink on paper with one illustration. The face starts the day smiling, and its mouth turns down as you use up the limit that is closest to running out.</p>
+
+    <div class="phones">
+      <div class="phonecol">
+        <div class="phone">
+          <div class="statusbar"><span>9:12</span><i></i><span>84%</span></div>
+          <div class="mood"><svg class="face" viewBox="0 0 32 32" data-t="0.08" data-disc="var(--night)" data-feat="var(--sun)"></svg>
+            <div><div class="fig">12<small>m</small></div><div class="figcap">of 3 h used today</div></div></div>
+          <div class="dayline" data-day="0,0,0,0,0,0,0,3,9" data-now="9"></div>
+          <div class="dayaxis"><span>12am</span><span>noon</span><span>12am</span></div>
+          <ul class="applist">
+            <li><b>YouTube</b><span class="n">8m of 1h</span><span class="meter"><i style="--v:13%"></i></span></li>
+            <li><b>Instagram</b><span class="n">4m of 30m</span><span class="meter"><i style="--v:13%"></i></span></li>
+            <li><b>Reddit</b><span class="n">off until 5pm</span><span class="meter"><i style="--v:0%"></i></span></li>
+            <li><b>Everything else</b><span class="n">no limit</span></li>
+          </ul>
+          <div class="tabs"><span class="cur">Today</span><span>Rules</span><span>Devices</span><span>You</span></div>
+        </div>
+        <span class="label">9:12 am, 12 minutes used</span>
+      </div>
+
+      <div class="phonecol">
+        <div class="phone">
+          <div class="statusbar"><span>4:40</span><i></i><span>51%</span></div>
+          <div class="mood"><svg class="face" viewBox="0 0 32 32" data-t="0.63" data-disc="var(--night)" data-feat="var(--sun)"></svg>
+            <div><div class="fig">2<small>h</small>41<small>m</small></div><div class="figcap">of 3 h used today. 19 minutes are left.</div></div></div>
+          <div class="dayline" data-day="0,0,0,0,0,0,0,3,9,14,6,18,30,22,8,16,24" data-now="16"></div>
+          <div class="dayaxis"><span>12am</span><span>noon</span><span>12am</span></div>
+          <ul class="applist">
+            <li><b>YouTube</b><span class="n">52m of 1h</span><span class="meter"><i style="--v:87%"></i></span></li>
+            <li><b>Instagram</b><span class="done">Blocked</span><span class="meter"><i style="--v:100%"></i></span></li>
+            <li><b>Reddit</b><span class="n">off until 5pm</span><span class="meter"><i style="--v:0%"></i></span></li>
+            <li><b>Everything else</b><span class="n">no limit</span></li>
+          </ul>
+          <div class="tabs"><span class="cur">Today</span><span>Rules</span><span>Devices</span><span>You</span></div>
+        </div>
+        <span class="label">4:40 pm, 19 minutes left</span>
+      </div>
+
+      <div class="phonecol">
+        <div class="phone dark">
+          <div class="statusbar"><span>11:07</span><i></i><span>23%</span></div>
+          <div class="blocked">
+            <svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--sun)" data-feat="var(--night)"></svg>
+            <h3>YouTube is blocked until 7:00 am.</h3>
+            <p>You set this rule on 3 December.</p>
+            <p class="rule">Rule: Weeknights after 10 pm</p>
+            <div class="hold">Hold to use a pass (2 left)</div>
+            <p class="wait">Ask for more time</p>
+          </div>
+        </div>
+        <span class="label">11:07 pm, blocked</span>
+      </div>
+    </div>
+
+    <ul class="principles">
+      <li><h3>One illustration</h3><p>The face is the only decoration. Everything else on the screen is text and a line.</p></li>
+      <li><h3>Almost no colour</h3><p>The app is ink on paper, with yellow for the face and pink for whatever is happening now.</p></li>
+      <li><h3>Plain blocked screens</h3><p>A blocked screen says what is blocked, until when, and how to ask for an exception.</p></li>
+      <li><h3>Exits take effort</h3><p>Using a pass or removing a rule needs a press and hold, because a tap is too easy.</p></li>
+    </ul>
+
+    <div class="icons">
+      <figure><span class="tile" style="background:var(--sun)"><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--night)" data-feat="var(--sun)"></svg></span><figcaption class="label">Home screen</figcaption></figure>
+      <figure><span class="tile" style="background:#e2dcff"><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="#33257a" data-feat="#e2dcff"></svg></span><figcaption class="label">Themed</figcaption></figure>
+      <figure><span class="tile" style="background:var(--night)"><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--sun)" data-feat="var(--night)"></svg></span><figcaption class="label">After dark</figcaption></figure>
+      <figure><span class="tile small"><svg class="face" viewBox="0 0 32 32" data-t="1" data-small="1" data-disc="#3c4043" data-feat="#e6e4ea"></svg></span><figcaption class="label">Toolbar</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="says">
+  <div class="wrap">
+    <div>
+      <h2 class="sec-h">Notifications</h2>
+      <p class="sec-p">Killjoy’s notifications say what happened. They do not congratulate you or offer encouragement.</p>
+    </div>
+    <ul class="notes">
+      <li><svg class="face" viewBox="0 0 32 32" data-t="0.63" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 9:55 pm</span><p><b>YouTube has 5 minutes left today.</b> After that it is blocked until midnight.</p></li>
+      <li><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 4:21 pm</span><p><b>Instagram is blocked for the rest of today.</b> You have used the 30 minutes you allowed.</p></li>
+      <li><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 11:07 pm</span><p><b>reddit.com is blocked until 5:00 pm.</b> Rule: Work hours.</p></li>
+      <li><svg class="face" viewBox="0 0 32 32" data-t="0.8" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · Saturday</span><p><b>You used a pass on YouTube.</b> It lasts 15 minutes. You have 2 passes left this month.</p></li>
+      <li><svg class="face" viewBox="0 0 32 32" data-t="0.3" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · Sunday</span><p><b>You used 3 h 12 min less than last week.</b> Most of the difference was Instagram.</p></li>
+    </ul>
+  </div>
+</section>
+
+<!-- 7 -->
+<section class="where">
+  <div class="wrap"><div class="inner">
+    <h2 class="sec-h">Where it runs</h2>
+    <ul class="places">
+      <li><h3>Android</h3><p>Blocks apps and sites, and counts the time you spend in each.</p></li>
+      <li><h3>Chrome</h3><p>Blocks sites, or parts of them, such as YouTube Shorts.</p></li>
+      <li><h3>Windows and Linux</h3><p>Blocks programs and sites on the computer, under the same rules as the phone.</p></li>
+      <li><h3>Claude and ChatGPT</h3><p>A connector lets your assistant read your usage and change your rules, within the limits you allow.</p></li>
+      <li><h3>iPhone, Mac and Firefox</h3><p>Not available yet.</p></li>
+    </ul>
+
+  </div></div>
+</section>
+
+<!-- 8 -->
+<section class="end" id="get">
+  <div class="wrap">
+    <div class="faq">
+      <h2>Questions</h2>
+      <dl>
+        <dt>Can I turn it off?</dt><dd>Yes. Removing a rule takes effect after the waiting time you chose for it.</dd>
+        <dt>Can you see what I look at?</dt><dd>No. Usage is encrypted on your devices, and the servers store only the encrypted form.</dd>
+        <dt>What if I need to get in?</dt><dd>You can use a pass, ask and wait, or ask your keeper if you have one.</dd>
+        <dt>Why is the logo sad?</dt><dd>The product stops you doing things you want to do.</dd>
+      </dl>
+    </div>
+    <div class="form">
+      <h2>Form K-1 · Request to keep scrolling</h2>
+      <dl>
+        <dt>Applicant</dt><dd>You</dd>
+        <dt>Time</dt><dd>11:07 pm</dd>
+        <dt>Reason given</dt><dd>“Just one more.”</dd>
+        <dt>Previous requests</dt><dd>3 today</dd>
+        <dt class="decision">Decision</dt><dd class="decision"><span class="denied"><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--pink)" data-feat="#f1f0f4"></svg>Denied</span></dd>
+      </dl>
+      <p class="status">Killjoy is not released yet. The Android app, the Chrome extension and the Windows and Linux programs are built and being tested.</p>
+      <div class="cta">
+        <a class="btn" href="https://app.killjoy.day">Open the web app</a>
+        <a class="btn ghost" href="https://accounts.killjoy.day">Manage sign-in</a>
+      </div>
+    </div>
+    <div class="foot">
+      <svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-fog)" data-feat="var(--office-2)"></svg>
+      <span>killjoy</span><span class="sp"></span><a href="/privacy">Privacy</a><a href="https://app.killjoy.day">Web app</a><a href="https://mcp.killjoy.day">Connector</a><a href="mailto:privacy@killjoy.day">privacy@killjoy.day</a>
+    </div>
+  </div>
+</section>
+    <script src="/home.js"></script>
   </body>
 </html>
