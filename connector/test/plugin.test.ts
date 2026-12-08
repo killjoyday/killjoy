@@ -88,6 +88,10 @@ describe("Killjoy plugin", () => {
       expect(typeof a.destructiveHint, tool.name).toBe("boolean");
       expect(typeof a.openWorldHint, tool.name).toBe("boolean");
       if (a.readOnlyHint) expect(a.destructiveHint, tool.name).toBe(false);
+      // Anthropic's directory refuses a parameter whose schema has no `type`.
+      for (const [name, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
+        expect((schema as { type?: unknown }).type, `${tool.name}.${name}`).toBeDefined();
+      }
     }
   });
 

@@ -1088,7 +1088,8 @@
       "properties": {
         "rule": {
           "$ref": "#/$defs/RuleInputSchema",
-          "description": "A Killjoy rule of kind `block`. `id`, `owner` and `subject` may be left out."
+          "description": "A Killjoy rule of kind `block`. `id`, `owner` and `subject` may be left out.",
+          "type": "object"
         }
       },
       "required": [
@@ -2534,7 +2535,8 @@
       "properties": {
         "data": {
           "default": null,
-          "description": "The event's data: any JSON object."
+          "description": "The event's data: any JSON object.",
+          "type": "object"
         },
         "time": {
           "default": null,
@@ -2582,7 +2584,8 @@
       "properties": {
         "decision": {
           "$ref": "#/$defs/UnlockDecision",
-          "description": "`grant` or `decline`. Grant ONLY after independently verifying the rule's\n`condition` — never solely because the user asked."
+          "description": "`grant` or `decline`. Grant ONLY after independently verifying the rule's\n`condition` — never solely because the user asked.",
+          "type": "string"
         },
         "note": {
           "default": null,
@@ -2682,10 +2685,12 @@
           "type": "string"
         },
         "op": {
-          "$ref": "#/$defs/MappingOp"
+          "$ref": "#/$defs/MappingOp",
+          "type": "string"
         },
         "zone": {
-          "$ref": "#/$defs/PlaceZone"
+          "$ref": "#/$defs/PlaceZone",
+          "type": "object"
         }
       },
       "required": [
@@ -3458,14 +3463,17 @@
           "description": "Puts a member under a label, or takes it out. Adding is instant. A removal\ncounts against each block after that block's delay, like an allow.",
           "properties": {
             "label": {
-              "$ref": "#/$defs/Label"
+              "$ref": "#/$defs/Label",
+              "type": "object"
             },
             "member": {
               "$ref": "#/$defs/Matcher",
-              "description": "An app, a domain (and its subdomains), a service, or a section of a\nservice. When several mappings name one activity, the most specific\nmember wins for labelling ([`Matcher::specificity`])."
+              "description": "An app, a domain (and its subdomains), a service, or a section of a\nservice. When several mappings name one activity, the most specific\nmember wins for labelling ([`Matcher::specificity`]).",
+              "type": "object"
             },
             "op": {
-              "$ref": "#/$defs/MappingOp"
+              "$ref": "#/$defs/MappingOp",
+              "type": "string"
             }
           },
           "required": [
@@ -3613,10 +3621,12 @@
               "type": "string"
             },
             "op": {
-              "$ref": "#/$defs/MappingOp"
+              "$ref": "#/$defs/MappingOp",
+              "type": "string"
             },
             "zone": {
-              "$ref": "#/$defs/PlaceZone"
+              "$ref": "#/$defs/PlaceZone",
+              "type": "object"
             }
           },
           "required": [
@@ -4192,7 +4202,11 @@
             }
           ],
           "default": null,
-          "description": "A rule to add, usually an allow. `id`, `owner` and `subject` may be left out."
+          "description": "A rule to add, usually an allow. `id`, `owner` and `subject` may be left out.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "mapping": {
           "anyOf": [
@@ -4204,7 +4218,11 @@
             }
           ],
           "default": null,
-          "description": "Something to put under a category or service, or take out of one, such\nas `{\"op\": \"add\", \"member\": {\"app\": \"org.example.game\"}, \"label\":\n{\"category\": \"games\"}}`. The member is an `app`, `domain`, `service`\nor `section` (`{\"service\": \"youtube\", \"section\": \"shorts\"}`)."
+          "description": "Something to put under a category or service, or take out of one, such\nas `{\"op\": \"add\", \"member\": {\"app\": \"org.example.game\"}, \"label\":\n{\"category\": \"games\"}}`. The member is an `app`, `domain`, `service`\nor `section` (`{\"service\": \"youtube\", \"section\": \"shorts\"}`).",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "place": {
           "anyOf": [
@@ -4216,7 +4234,11 @@
             }
           ],
           "default": null,
-          "description": "A place zone to add or remove, such as\n`{\"op\": \"add\", \"name\": \"Office\", \"zone\": {\"kind\": \"circle\", \"lat\": -33.8688, \"lon\": 151.2093, \"radius_m\": 150}}`."
+          "description": "A place zone to add or remove, such as\n`{\"op\": \"add\", \"name\": \"Office\", \"zone\": {\"kind\": \"circle\", \"lat\": -33.8688, \"lon\": 151.2093, \"radius_m\": 150}}`.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "reason": {
           "description": "Why, in a sentence the person will read before confirming.",

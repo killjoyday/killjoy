@@ -171,12 +171,14 @@ pub struct AddEventParams {
     pub time: Option<i64>,
     /// The event's data: any JSON object.
     #[serde(default)]
+    #[schemars(extend("type" = "object"))]
     pub data: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct AddBlockParams {
     /// A Killjoy rule of kind `block`. `id`, `owner` and `subject` may be left out.
+    #[schemars(extend("type" = "object"))]
     pub rule: SchemaValue<RuleInputSchema>,
 }
 
@@ -192,6 +194,7 @@ pub struct AddBlockFromTemplateParams {
 pub struct ProposeParams {
     /// A rule to add, usually an allow. `id`, `owner` and `subject` may be left out.
     #[serde(default)]
+    #[schemars(extend("type" = ["object", "null"]))]
     pub add: Option<SchemaValue<RuleInputSchema>>,
     /// The id of a rule to retire, `r_…`.
     #[serde(default)]
@@ -201,10 +204,12 @@ pub struct ProposeParams {
     /// {"category": "games"}}`. The member is an `app`, `domain`, `service`
     /// or `section` (`{"service": "youtube", "section": "shorts"}`).
     #[serde(default)]
+    #[schemars(extend("type" = ["object", "null"]))]
     pub mapping: Option<SchemaValue<Mapping>>,
     /// A place zone to add or remove, such as
     /// `{"op": "add", "name": "Office", "zone": {"kind": "circle", "lat": -33.8688, "lon": 151.2093, "radius_m": 150}}`.
     #[serde(default)]
+    #[schemars(extend("type" = ["object", "null"]))]
     pub place: Option<SchemaValue<Place>>,
     /// Why, in a sentence the person will read before confirming.
     pub reason: String,
@@ -257,6 +262,7 @@ pub struct AnswerUnlockRequestParams {
     pub request: String,
     /// `grant` or `decline`. Grant ONLY after independently verifying the rule's
     /// `condition` — never solely because the user asked.
+    #[schemars(extend("type" = "string"))]
     pub decision: UnlockDecision,
     /// Optional short note shown to the requester (at most 500 characters).
     #[serde(default)]
@@ -1305,6 +1311,32 @@ mod tests {
                  `KILLJOY_UPDATE_MCP_TOOLS=1 cargo test -p killjoy-cli mcp_tools_json_matches_server`.",
                 path.display()
             );
+        }
+    }
+
+    /// Anthropic's directory refuses a tool whose parameter schema has no
+    /// `type`, such as a bare `$ref` or an untyped JSON value.
+    #[test]
+    fn every_tool_parameter_names_its_type() {
+        let tools = KilljoyMcp::tool_router()
+            .list_all()
+            .into_iter()
+            .chain(AgentMcp::tool_router().list_all());
+        for tool in tools {
+            let Some(properties) = tool
+                .input_schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+            else {
+                continue;
+            };
+            for (name, schema) in properties {
+                assert!(
+                    schema.get("type").is_some(),
+                    "{}: parameter `{name}` has no `type`: {schema}",
+                    tool.name
+                );
+            }
         }
     }
 }

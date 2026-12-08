@@ -498,11 +498,16 @@ pub const RELEASE_DELAY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Mapping {
+    // AI app directories want every tool parameter to name its type, and the
+    // connector's `change_mapping` takes these fields as its parameters.
+    #[cfg_attr(feature = "schema", schemars(extend("type" = "string")))]
     pub op: MappingOp,
     /// An app, a domain (and its subdomains), a service, or a section of a
     /// service. When several mappings name one activity, the most specific
     /// member wins for labelling ([`Matcher::specificity`]).
+    #[cfg_attr(feature = "schema", schemars(extend("type" = "object")))]
     pub member: Matcher,
+    #[cfg_attr(feature = "schema", schemars(extend("type" = "object")))]
     pub label: Label,
 }
 
@@ -566,9 +571,13 @@ pub const MAX_PLACE_RADIUS_M: f64 = 100_000.0;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Place {
+    // AI app directories want every tool parameter to name its type, and
+    // `change_place` takes these fields as its parameters.
+    #[cfg_attr(feature = "schema", schemars(extend("type" = "string")))]
     pub op: MappingOp,
     /// Name of the place, such as `"Home"` or `"Office"`.
     pub name: String,
+    #[cfg_attr(feature = "schema", schemars(extend("type" = "object")))]
     pub zone: PlaceZone,
 }
 
