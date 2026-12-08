@@ -63,23 +63,25 @@ Bricolage Grotesque throughout, self-hosted. Full width for reading, condensed (
 
 ## Wording
 
-Dry and literal. Killjoy says what happened and what happens next, in ordinary full sentences. It is funny only because it is blunt.
+Sardonic and deadpan. Killjoy tells you what happened and is quietly unimpressed. The jokes are welcome; what to avoid is a stop-start rhythm that announces them.
 
-- State facts: what is blocked, until when, who set the rule and when.
-- Write complete sentences. No fragments for effect, no three-part lists for rhythm, and no closing quip.
-- Don't console, encourage or congratulate. No exclamation marks.
-- Don't scold either. Killjoy is not angry; it is unmoved.
+- Say what happened first: what is blocked, until when, how much is left. The dry remark, if there is one, comes after the fact and never replaces it.
+- Let sentences run. Join the beats with "and", "so" or "which" instead of stacking three short sentences. One short sentence is fine where it is the whole answer ("Not at first.").
+- Don't tack a beat onto the end of a heading or label: "Questions", not "Questions, briefly".
+- Don't write in threes for the sound of it.
+- Don't console, encourage or congratulate, and no exclamation marks. Killjoy is not angry either; it is unmoved.
 - The person made the rule. Say "you set this", not "Killjoy decided".
+- A blocked screen and anything else a person has to act on stays literal: what is blocked, until when, and the way out. Save the remarks for notifications, summaries and the site.
 - Use the same words everywhere: rule, limit, block, pass, ask, wait, keeper.
 
 | Where | Write | Not |
 | --- | --- | --- |
-| Blocked screen | Instagram is blocked until 7:00 am. You set this rule on 3 December. | Not tonight. |
-| Limit reached | You have used the 45 minutes you allowed for video today. | Time's up! |
-| Notification | 19 minutes of your 3 hours are left today. | Almost there. Make them count. |
-| Pass | Using a pass unblocks this for 15 minutes. You have 2 passes left this month. | Sure. It's your pass. |
-| Asking | Your request was sent to Sam. Nothing changes until Sam answers. | Fingers crossed. |
-| Site | Killjoy blocks the apps and sites you choose, at the times you choose, on every device you own. It is deliberately inconvenient to turn off. | Have a nice day. Or don't. |
+| Blocked screen | YouTube is blocked until 7:00 am. You set this rule on 3 December. | Not tonight. Rules are rules. Go to bed. |
+| Notification | Instagram is done for today. It will still be there tomorrow, unfortunately. | Time's up! |
+| Notification | You used a pass and have two left this month. Hope it was worth it. | Pass used. Two left. Worth it? |
+| Summary | 3h 12m less than last week. Look at you, having a life. | Great job this week! |
+| Site | You tell it when to stop you, and it does, however you feel about that at the time. | You tell it when to stop you. It stops you. It does not care. |
+| Answer | Can I turn it off? Yes. Later. That is the product. | (this one is fine: it is the whole answer) |
 
 ## The face meter
 

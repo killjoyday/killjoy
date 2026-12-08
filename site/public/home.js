@@ -30,7 +30,7 @@
   });
 
   // Ticker.
-  const lines = ['Blocked until 7:00 am', '45 minutes a day', '2 passes left', 'Ask, then wait', 'Rule set on 3 December', 'Blocked', 'Weeknights after 10 pm', '19 minutes left'];
+  const lines = ['That’s enough for today', 'Go to bed', 'No', 'It’ll still be there tomorrow', 'Put it down', 'Last one', 'You said that an hour ago', 'No'];
   const stamp = `<svg viewBox="0 0 32 32">${face(1, 'var(--sun)', 'var(--night)')}</svg>`;
   const set = `<div class="set">${lines.map((l) => `<span>${l}</span>${stamp}`).join('')}</div>`;
   document.getElementById('ticker').innerHTML = set + set;

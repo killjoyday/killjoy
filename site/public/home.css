@@ -196,8 +196,9 @@ svg { display: block; }
 .places h3 { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -0.02em; }
 .places p { color: var(--office-fog); font-size: 15.5px; margin-top: 2px; }
 .reviews { margin-top: clamp(44px, 6vw, 70px); display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 26px 36px; }
-.reviews .stars { font-size: 20px; letter-spacing: 0.12em; }
-.reviews blockquote { margin: 8px 0 0; font-family: var(--display); font-weight: 600; font-size: 22px; line-height: 1.18; letter-spacing: -0.02em; text-wrap: balance; }
+.reviews .stars { font-size: 15px; letter-spacing: 0.12em; }
+.reviews blockquote { margin: 8px 0 0; font-size: 17px; line-height: 1.45; text-wrap: pretty; }
+.reviews-note { margin-top: 18px; color: var(--office-fog); }
 .reviews cite { display: block; margin-top: 10px; font-style: normal; color: var(--office-fog); font-size: 14px; }
 
 /* ---------- 8. The end ---------- */
