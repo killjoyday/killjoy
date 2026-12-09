@@ -1,6 +1,6 @@
 {
   "name": "killjoy-browser-extension",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Killjoy cross-device screen time browser extension (Manifest V3 for Firefox and Chromium)",
   "type": "module",

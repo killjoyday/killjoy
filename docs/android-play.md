@@ -34,7 +34,7 @@ The difference is kept in two places:
 
 Both flavours share:
 
-- Application ID `day.killjoy`, version `0.2.0` (`versionCode = 2`), `minSdk = 28`, `targetSdk = 36`.
+- Application ID `day.killjoy`, version `0.2.1` (`versionCode = 3`), `minSdk = 28`, `targetSdk = 36`.
 - The Rust core (`libkilljoy_ffi.so`) and UniFFI Kotlin bindings.
 - In-app prominent disclosures and consent (`Disclosure.kt`) for Accessibility, Usage access, and Notification access.
 - Account deletion links in `Settings → Account`.
