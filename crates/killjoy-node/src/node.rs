@@ -62,6 +62,8 @@ const PRUNE_EVERY_MS: i64 = TimeMs::DAY;
 const INITIAL_PRUNE_DELAY_MS: i64 = 30 * TimeMs::SECOND;
 /// The relay accepts at most this many events per append.
 const BATCH: usize = 256;
+/// Give a newly opened exit a brief chance to take effect before enforcing.
+const EXIT_RECEIPT_WAIT: Duration = Duration::from_secs(1);
 /// How long a pairing mailbox lives on the relay.
 const PAIRING_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const PAIRING_POLL: Duration = Duration::from_secs(2);
@@ -1009,24 +1011,41 @@ impl Node {
     pub async fn evaluate(&self) -> Result<()> {
         let mut enforcer = self.inner.enforcer.lock().await;
         let (sends, standing, standing_actions, now) = {
-            let mut st = self.state()?;
-            let now = st.engine_now();
-            let facts = st.facts.clone();
-            let evaluation = st.engine.evaluate(&facts, &now);
-            for rule in &evaluation.exits_used {
-                st.record_core(
-                    To::Detail,
-                    CoreEvent::Receipt(Receipt {
-                        kind: ReceiptKind::ExitUsed,
-                        rule: Some(rule.clone()),
-                        action: None,
-                        app: None,
-                        detail: None,
-                    }),
-                    now.time,
-                    None,
-                )?;
-            }
+            let mut tried_sending = false;
+            let (mut st, now, facts, evaluation) = loop {
+                let receipts = {
+                    let mut st = self.state()?;
+                    let now = st.engine_now();
+                    let facts = st.facts.clone();
+                    let evaluation = st.engine.evaluate(&facts, &now);
+                    let mut receipts = Vec::new();
+                    for rule in &evaluation.exits_used {
+                        let receipt = st.record_core(
+                            To::Detail,
+                            CoreEvent::Receipt(Receipt {
+                                kind: ReceiptKind::ExitUsed,
+                                rule: Some(rule.clone()),
+                                action: None,
+                                app: None,
+                                detail: None,
+                            }),
+                            now.time,
+                            None,
+                        )?;
+                        receipts.push(receipt.id);
+                    }
+                    if receipts.is_empty() || tried_sending {
+                        break (st, now, facts, evaluation);
+                    }
+                    receipts
+                };
+                // The engine still sees a block until the receipt counts.
+                // Reevaluate after a bounded send attempt so a timely stamp
+                // lifts the block before the platform sees a directive.
+                tried_sending = true;
+                let _ =
+                    runtime::timeout(EXIT_RECEIPT_WAIT, self.send_exit_receipts(&receipts)).await;
+            };
             let all_rules = st.engine.rules(&facts, &now);
             let contribution_wake =
                 st.publish_contributions(evaluation.contributions.clone(), &all_rules, &now)?;
@@ -1455,6 +1474,27 @@ impl Node {
 
     // ---- sending ----------------------------------------------------------
 
+    async fn send_exit_receipts(&self, receipts: &[EventId]) -> Result<()> {
+        self.send_pending_events().await?;
+        let delay_ms = {
+            let st = self.state()?;
+            let now = st.engine_now().time;
+            let mut delay_ms = 0;
+            for receipt in receipts {
+                if let Some(received) = st.store.get_event(receipt)?.and_then(|e| e.received) {
+                    delay_ms = delay_ms.max(received.since(now));
+                }
+            }
+            delay_ms
+        };
+        // The guarded clock can be just behind the relay. Let it reach the
+        // stamp naturally within the same time budget.
+        if delay_ms > 0 {
+            runtime::sleep(Duration::from_millis(delay_ms as u64)).await;
+        }
+        Ok(())
+    }
+
     async fn send_loop(&self) {
         let mut shutdown = self.inner.shutdown.subscribe();
         let mut account_changed = self.inner.account_changed.subscribe();
@@ -1509,6 +1549,22 @@ impl Node {
     /// events the relay refuses are marked rejected. Returns how many were
     /// accepted. The send loop calls this; tests may too.
     pub async fn flush_outbox(&self) -> Result<usize> {
+        let sent = self.send_pending_events().await;
+        if let Err(NodeError::Sync(error)) = &sent {
+            if self.confirm_revocation(error).await {
+                return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
+            }
+        }
+        let total = sent?;
+        if total > 0 {
+            self.evaluate().await?;
+        }
+        Ok(total)
+    }
+
+    /// The transport step alone. Release `send_lock` before any call that
+    /// can evaluate rules, since evaluation can send an exit receipt.
+    async fn send_pending_events(&self) -> Result<usize> {
         let _guard = self.inner.send_lock.lock().await;
         if self.state()?.revoked {
             return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
@@ -1522,15 +1578,7 @@ impl Node {
             let (accepted, rejected) = match self.relay()? {
                 None => (self.state()?.loopback_stamp(&batch)?, Vec::new()),
                 Some((client, account)) => {
-                    let response = match client.append_events(&account, &batch).await {
-                        Ok(response) => response,
-                        Err(error) => {
-                            if self.confirm_revocation(&error).await {
-                                return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
-                            }
-                            return Err(error.into());
-                        }
-                    };
+                    let response = client.append_events(&account, &batch).await?;
                     (
                         response
                             .accepted
@@ -1560,9 +1608,6 @@ impl Node {
                 // rest later rather than loop.
                 break;
             }
-        }
-        if total > 0 {
-            self.evaluate().await?;
         }
         Ok(total)
     }

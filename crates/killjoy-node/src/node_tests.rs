@@ -116,6 +116,73 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+async fn a_held_earned_exit_does_not_send_a_block_directive() {
+    let f = fixture();
+    let domain = "example.com";
+    let browser = "com.android.chrome";
+    let added = f
+        .node
+        .add_rule_from_template(Template::EarnIt(EarnIt {
+            target: Target::Any(vec![Matcher::Domain(domain.into())]),
+            limit_seconds: 0,
+            earned: killjoy_model::Source::Events {
+                kind: "app.test/ping".into(),
+                from: None,
+                from_person: None,
+                field: None,
+                matching: Default::default(),
+            },
+            at_least: 1.0,
+            grants_ms: 10 * MINUTE as u64,
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node
+        .add_event(NewEvent {
+            kind: "app.test/ping".into(),
+            time: None,
+            data: serde_json::json!({}),
+        })
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    f.clock.advance(50_000);
+    f.signal(ObservationKind::Foreground(Some(
+        killjoy_platform::Foreground {
+            app: browser.into(),
+            domain: Some(domain.into()),
+            ..Default::default()
+        },
+    )))
+    .await;
+    // The site only crosses its zero-second allowance after time in front.
+    f.clock.advance(1_000);
+    f.node.tick().await.unwrap();
+
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    let rule_receipts: Vec<_> = receipts
+        .iter()
+        .filter(|e| e.body.data["rule"] == added.rule.id.as_str())
+        .map(|e| e.body.data["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(rule_receipts, ["exit_used"]);
+    assert!(f.blocked_apps().is_empty());
+    assert!(f.node.rules().await.unwrap().rules[0].lifted);
+
+    f.pass(10 * MINUTE).await;
+    assert_eq!(f.blocked_apps(), [browser]);
+}
+
 /// A video in a floating mini viewer is use of the video app, beside
 /// whatever is in front. It uses up a limit on the app, and the summaries
 /// count each minute of the device once.
