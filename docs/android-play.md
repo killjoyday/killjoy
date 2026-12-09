@@ -60,6 +60,15 @@ scripts/android-build-app.sh :app:bundlePlayRelease
 # Output: android/app/build/outputs/bundle/playRelease/app-play-release.aab
 ```
 
+### Cutting a release
+
+1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts` and commit.
+2. Build both: `scripts/android-build-app.sh :app:assembleFullRelease :app:bundlePlayRelease`.
+3. Publish the `full` APK as a GitHub pre-release tagged `android-v<version>` (the asset is named `killjoy-<version>.apk`), with its SHA-256 and the signing certificate's digest in the notes.
+4. In Play Console, **Closed testing - Alpha**, **Create new release**: upload the `.aab`, write the release notes, save, then send the change for review from **Publishing overview**.
+
+Releases so far: `0.2.0` (2), on the closed-test track since 9 December 2026; `0.2.1` (3), sent for review and on GitHub on 10 December 2026, carrying the earned-exit fix (an exit that already held no longer shows the block first).
+
 ### Play App Signing note for App Links
 
 Google Play re-signs releases with keys it holds, so `accounts/wrangler.jsonc` lists their certificates beside our release key, and `https://accounts.killjoy.day/.well-known/assetlinks.json` verifies `/app/return` App Links for Play installs. Play Console (Test and release, App integrity, App signing) shows two for `day.killjoy`: the key in use, SHA-256 `7E:13:91:…:A3:46`, and one it calls the previous key, `D0:43:81:…:AD:B5`, which is the one its own Digital Asset Links snippet names. Both are listed. The first closed-test release, `0.2.0 (2)`, was sent for review on 9 December 2026 on track `4698740660329742338`.
