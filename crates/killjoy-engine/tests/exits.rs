@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use killjoy_engine::templates;
 use killjoy_model::*;
 
 fn t() -> TimeMs {
@@ -94,6 +95,71 @@ fn scan_rule() -> Rule {
 
 fn scan(w: &mut World, time: TimeMs) {
     w.app_event(&focus_app(), time, "app.tag/scan", serde_json::json!({}));
+}
+
+#[test]
+fn an_eligible_granted_exit_needs_a_stamped_receipt_to_lift() {
+    let site = killjoy_engine::Activity {
+        domain: Some("example.com".into()),
+        ..Default::default()
+    };
+    for always in [false, true] {
+        let mut w = World::new();
+        let mut rule = templates::earn_it(
+            templates::Basics {
+                id: rid("earned"),
+                person: me(),
+                time: RuleTime::default(),
+                retire: RetireTerms::default(),
+            },
+            Target::Any(vec![Matcher::Domain("example.com".into())]),
+            0,
+            Source::Events {
+                kind: "app.test/ping".into(),
+                from: Some(agent()),
+                from_person: None,
+                field: None,
+                matching: Default::default(),
+            },
+            1.0,
+            10 * MIN as u64,
+        );
+        if always {
+            rule.when = Condition::Always;
+        }
+        w.rule(&phone(), Some(t()), &rule);
+        w.app_event(
+            &agent(),
+            t().plus(MIN),
+            "app.test/ping",
+            serde_json::json!({}),
+        );
+        let opened_at = t().plus(2 * MIN);
+        if !always {
+            assert!(w.eval(opened_at).exits_used.is_empty());
+            assert!(!w.blocked(opened_at, &site));
+        }
+        w.usage(&phone(), opened_at, 1, &site);
+        let now = opened_at.plus(MIN + 1000);
+        let evaluation = w.eval(now);
+        assert_eq!(evaluation.exits_used, vec![rule.id.clone()]);
+        assert_eq!(evaluation.blocks[0].rule, rule.id);
+        assert!(w.blocked(now, &site));
+
+        let receipt = w.exit_receipt(&phone(), None, &rule.id);
+        assert!(w.eval(now).exits_used.is_empty());
+        assert!(w.blocked(now, &site));
+        let mut stamped = w
+            .log
+            .iter()
+            .find(|event| event.id == receipt)
+            .unwrap()
+            .clone();
+        stamped.received = Some(now);
+        w.engine.revise(&stamped);
+        assert!(!w.blocked(now, &site));
+        assert!(w.blocked(now.plus(10 * MIN), &site));
+    }
 }
 
 #[test]
