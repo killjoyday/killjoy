@@ -74,9 +74,12 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
         const dest = new URL(entry.return);
         dest.searchParams.set('link', id);
         dest.searchParams.set('code', entry.code);
+        // A page that sends the browser on, not a 302: WebKit can't fulfil a
+        // route with a redirect status.
         await route.fulfill({
-          status: 302,
-          headers: { location: dest.toString() },
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+          body: `<!doctype html><script>location.replace(${JSON.stringify(dest.toString())})</script>`,
         });
         return;
       }
