@@ -67,7 +67,7 @@ scripts/android-build-app.sh :app:bundlePlayRelease
 3. Publish the `full` APK as a GitHub pre-release tagged `android-v<version>` (the asset is named `killjoy-<version>.apk`), with its SHA-256 and the signing certificate's digest in the notes.
 4. In Play Console, **Closed testing - Alpha**, **Create new release**: upload the `.aab`, write the release notes, save, then send the change for review from **Publishing overview**.
 
-Releases so far: `0.2.0` (2), on the closed-test track since 9 December 2026; `0.2.1` (3), sent for review and on GitHub on 10 December 2026, carrying the earned-exit fix (an exit that already held no longer shows the block first).
+Releases so far: `0.2.0` (2), on the closed-test track since 9 December 2026; `0.2.1` (3), on GitHub and on the closed-test track since 10 December 2026, carrying the earned-exit fix (an exit that already held no longer shows the block first).
 
 ### Play App Signing note for App Links
 
