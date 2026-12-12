@@ -164,6 +164,7 @@ The other design considered for pruning, a retention class declared on stream ke
 WebSocket subscriptions carry authentication parameters (`killjoy_client`, `killjoy_time`, `killjoy_sig`) in the URL query string. The relay avoids logging URLs in two layers:
 
 - `relay/wrangler.jsonc` sets `observability.redact_query_string: true` (stripping query strings from Cloudflare logs and traces) and `observability.logs.invocation_logs: false` (disabling automatic per-request URL invocation logs).
+- The relay samples 1% of traces to bound ingestion costs. This can miss individual failures. Error logs keep their own sampling policy.
 - `relay/src/http.ts` logs only unhandled exceptions via `redactErrorForLog`, which strips any `?query` substring before writing to `console.error`. Request handlers and rate-limit error paths never log `request.url` or query parameters.
 
 ## Deploying and rolling back

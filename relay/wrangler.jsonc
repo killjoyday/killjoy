@@ -71,7 +71,8 @@
       "enabled": true,
       "invocation_logs": false
     },
-    "traces": { "enabled": true }
+    // Sample traces separately so error logs remain unsampled.
+    "traces": { "enabled": true, "head_sampling_rate": 0.01 }
   },
   // High limits for local integration test suites that create many accounts and pairings from localhost.
   "env": {
