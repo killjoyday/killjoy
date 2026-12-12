@@ -101,49 +101,53 @@ it.each(["new", "existing"])("profiles a device with the %s schema", async layou
 
 // Run separately from the small regression case. A day's traffic is compressed
 // in time using the test environment’s rate ceiling.
-it.runIf(import.meta.env.VITE_COST_DAY === "1")("replays an eight-hour day and its eventual prune", async () => {
-  const t = await newAccount();
-  const detail = await newStream(t);
-  const state = await newStream(t);
-  const summary = await newStream(t);
-  const stub = env.ACCOUNT.getByName(t.account);
-  const size = () => runInDurableObject(stub, (_, ctx) => ctx.storage.sql.databaseSize);
-  const report = await measure(stub);
-  const start = await size();
-  const slots = Array.from({ length: 4 }, () => b64(randomBytes(16)));
-  let requests = 0;
-  let head = 0;
-  const event = (stream: string, slot?: string) =>
-    signEvent(t.root, { stream, slot, body: randomBytes(256) });
-  async function append(batch: ReturnType<typeof event>[]) {
-    const reply = await t.client.append(t.account, await Promise.all(batch));
-    expect(reply.body.accepted).toHaveLength(batch.length);
-    requests++;
-    head += batch.length;
-  }
-  for (let minute = 0; minute < 480; minute++) {
-    if (minute % 5 === 0) {
-      await append([event(state, slots[0]), event(summary, slots[1]), event(summary, slots[2])]);
+it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline"])(
+  "replays an eight-hour day with 240 extra switches %s and its eventual prune",
+  async mode => {
+    const t = await newAccount();
+    const detail = await newStream(t);
+    const state = await newStream(t);
+    const summary = await newStream(t);
+    const stub = env.ACCOUNT.getByName(t.account);
+    const size = () => runInDurableObject(stub, (_, ctx) => ctx.storage.sql.databaseSize);
+    const report = await measure(stub);
+    const start = await size();
+    const slots = Array.from({ length: 4 }, () => b64(randomBytes(16)));
+    let requests = 0;
+    let head = 0;
+    const event = (stream: string, slot?: string) =>
+      signEvent(t.root, { stream, slot, body: randomBytes(256) });
+    async function append(batch: ReturnType<typeof event>[]) {
+      const reply = await t.client.append(t.account, await Promise.all(batch));
+      expect(reply.body.accepted).toHaveLength(batch.length);
+      requests++;
+      head += batch.length;
     }
-    if (minute % 8 === 0) await append([event(detail), event(detail)]);
-    if (minute < 60) await append([event(state, slots[3])]);
-  }
-  report("online");
-  const online = await size();
-  // A further 240 switches while disconnected. On reconnect the outbox
-  // drains in order, then a subscriber reads the surviving rows.
-  for (const count of [256, 224]) await append(Array.from({ length: count }, () => event(detail)));
-  report("offline drain");
-  const end = await size();
-  const read = await t.client.read(t.account, { limit: 1000 });
-  expect(read.body.events).toHaveLength(604);
-  expect(read.body.next).toBe(head);
-  report("resumed read");
-  await runInDurableObject(stub, (account: Account) => {
-    account.limitsOverride = { pruneMinAgeMs: 0 };
-  });
-  const prune = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, head + 1));
-  expect(prune.body).toMatchObject({ events: 600, tombstones: 344 });
-  report("daily prune");
-  console.log({ requests, head, start, online, end, envelopeBytes: prune.body.bytes });
-}, 30000);
+    for (let minute = 0; minute < 480; minute++) {
+      if (minute % 5 === 0) {
+        await append([event(state, slots[0]), event(summary, slots[1]), event(summary, slots[2])]);
+      }
+      if (minute % 8 === 0) await append([event(detail), event(detail)]);
+      if (minute < 60) await append([event(state, slots[3])]);
+    }
+    report("online");
+    const online = await size();
+    // Replay the same foreground/open pairs live or in two outbox batches.
+    const batches = mode === "offline" ? [256, 224] : Array<number>(240).fill(2);
+    for (const count of batches) await append(Array.from({ length: count }, () => event(detail)));
+    report(mode + " switches");
+    const end = await size();
+    const read = await t.client.read(t.account, { limit: 1000 });
+    expect(read.body.events).toHaveLength(604);
+    expect(read.body.next).toBe(head);
+    report("resumed read");
+    await runInDurableObject(stub, (account: Account) => {
+      account.limitsOverride = { pruneMinAgeMs: 0 };
+    });
+    const prune = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, head + 1));
+    expect(prune.body).toMatchObject({ events: 600, tombstones: 344 });
+    report("daily prune");
+    console.log({ requests, head, start, online, end, envelopeBytes: prune.body.bytes });
+  },
+  30000,
+);

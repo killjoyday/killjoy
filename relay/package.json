@@ -7,6 +7,7 @@
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "bench:cost": "VITE_COST_DAY=1 vitest run test/cost.test.ts --reporter verbose --silent=false",
+    "estimate:cost": "node scripts/cost.ts",
     "typecheck": "wrangler types --check && tsc -p . && tsc -p test && tsc -p scripts",
     "types": "wrangler types",
     "smoke": "node scripts/smoke.ts"

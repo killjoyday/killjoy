@@ -4,6 +4,8 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
+- **Sync relay cost**. Slot replacements update the existing row, new accounts store old receipts directly by id, and retries and unchanged usage avoid extra writes. Traces are sampled at 1%. [Local measurements and monthly estimates](relay-cost.md) include both account layouts. No deployment or migration.
+
 - **Android closed test**: The static site now has an `/android` page for joining the Google Group, opting in on Google Play and testing a first rule for at least 14 consecutive days. It uses the Killjoy face while the film awaits clearance. The home page now links directly to the beta from Get Killjoy, explains the connector and its permissions, and links to the MIT-licensed source. Checked both hero states and the mobile signup path locally and on killjoy.day. Deployed both pages to `killjoy-site` (commits `bce003e` and `ea58e4c`, Worker version `03ae6eee-f42c-4863-8962-0d447de6d58e`). Google requires sign-in to verify enrollment.
 
 ## 2026-12-09
