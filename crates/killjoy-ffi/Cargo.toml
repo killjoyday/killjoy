@@ -1,6 +1,6 @@
 [package]
 name = "killjoy-ffi"
-description = "UniFFI bindings over the Killjoy device node, for Kotlin and later Swift."
+description = "UniFFI bindings over the Killjoy device node, for Kotlin and Swift."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

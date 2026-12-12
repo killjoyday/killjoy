@@ -1,4 +1,4 @@
-//! UniFFI bindings over the Killjoy device node, for the Android app (and later iOS).
+//! UniFFI bindings over the Killjoy device node, for Android and iOS.
 //!
 //! [`Device`] wraps [`killjoy_node::Node`], an owned Tokio runtime and a callback
 //! bridge for the host platform's observer and enforcer (see `device.rs` and
