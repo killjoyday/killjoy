@@ -82,7 +82,7 @@ export function Account() {
   return <DeviceAccount />;
 }
 
-function DeviceAccount() {
+export function DeviceAccount({ returnTarget = sameDeviceReturnTarget }: { returnTarget?: () => string | undefined | Promise<string | undefined> }) {
   const s = status.value;
   const browser = isBrowserContext();
   const thisDevice = browser ? 'this browser' : 'this computer';
@@ -151,9 +151,7 @@ function DeviceAccount() {
     setError(null);
     setNotice(null);
     try {
-      const returnTo = sameDevice
-        ? window.location.protocol === 'killjoy:' ? await window.desktop.returnTo() : sameDeviceReturnTarget()
-        : undefined;
+      const returnTo = sameDevice ? await returnTarget() : undefined;
       const started = await api.startAccountLink({
         purpose,
         ...(returnTo ? { return: returnTo } : {}),

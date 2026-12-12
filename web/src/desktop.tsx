@@ -3,6 +3,7 @@ import { App, Foot, type Shell } from './app';
 import { Api } from './api/client';
 import { watch } from './api/watch';
 import { go, href } from './lib/route';
+import { DeviceAccount } from './screens/Account';
 import { Mark } from './mark.gen';
 import { api, connection, current, currentNow, refreshRules, rules, start, status, useBackend } from './state/store';
 import './desktop.css';
@@ -244,7 +245,11 @@ const shell: Shell = {
     ['account', 'Account'],
     ['setup', 'Setup'],
   ],
-  screen: (name) => (name === 'setup' ? <Setup /> : null),
+  screen: (name) => {
+    if (name === 'setup') return <Setup />;
+    if (name === 'account') return <DeviceAccount returnTarget={host.returnTo} />;
+    return null;
+  },
   notice: () =>
     status.value && !capable() && location.hash !== '#/setup' ? (
       <div class="banner" role="alert">
