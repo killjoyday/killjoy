@@ -2,9 +2,9 @@ name: Mac desktop
 on:
   push:
     branches: [apple/macos, main]
-    paths: ['crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
+    paths: ['desktop/**', 'web/**', 'crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
   pull_request:
-    paths: ['crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
+    paths: ['desktop/**', 'web/**', 'crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,3 +36,32 @@ jobs:
       - run: cargo test --locked -p killjoy-macos
       - run: packaging/macos/login-smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
       - run: packaging/macos/smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
+      # While the branches are separate, exercise a fixed sibling revision.
+      # A combined checkout always uses its own shell and web sources.
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        if: github.ref == 'refs/heads/apple/macos' && hashFiles('desktop/package.json') == ''
+        with:
+          ref: d8316459e71aed791efd62e7bc51e8be065c36e8
+          path: electron-ci
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d
+        with:
+          version: 11
+      - name: Assemble and open the shared desktop when present
+        run: |
+          root=$PWD
+          if test -d electron-ci; then cd electron-ci; fi
+          if ! test -f desktop/package.json; then
+            echo "::notice::Electron sources absent. Only native checks ran."
+            exit 0
+          fi
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          cd desktop
+          npm ci
+          cp -R "$RUNNER_TEMP/Killjoy Desktop/bin" native
+          "$root/packaging/macos/package.sh" "$PWD"
+          node "$root/packaging/macos/electron-smoke.cjs"
