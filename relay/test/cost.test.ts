@@ -7,12 +7,7 @@ import type { Account } from "../src/account";
 import { b64, randomBytes, signEvent, signPrune } from "./client";
 import { BASE, fetchRelay, newAccount, newStream } from "./helpers";
 
-it("profiles a device on the local relay", async () => {
-  const t = await newAccount();
-  const detail = await newStream(t);
-  const state = await newStream(t);
-  const summary = await newStream(t);
-  const stub = env.ACCOUNT.getByName(t.account);
+async function measure(stub: ReturnType<typeof env.ACCOUNT.getByName>) {
   const cursors: { rowsRead: number; rowsWritten: number }[] = [];
   await runInDurableObject(stub, (account: Account, ctx) => {
     const sql = ctx.storage.sql;
@@ -26,15 +21,35 @@ it("profiles a device on the local relay", async () => {
         };
       },
     });
-    account.limitsOverride = { pruneMinAgeMs: 0 };
   });
-  function report(label: string) {
+  return function report(label: string) {
     const reads = cursors.reduce((n, c) => n + c.rowsRead, 0);
     const writes = cursors.reduce((n, c) => n + c.rowsWritten, 0);
     console.log(label, { reads, writes });
     cursors.length = 0;
     return writes;
+  };
+}
+
+it.each(["new", "existing"])("profiles a device with the %s schema", async layout => {
+  const t = await newAccount();
+  const detail = await newStream(t);
+  const state = await newStream(t);
+  const summary = await newStream(t);
+  const stub = env.ACCOUNT.getByName(t.account);
+  if (layout === "existing") {
+    await runInDurableObject(stub, (_, ctx) => {
+      ctx.storage.sql.exec("DROP TABLE replaced");
+      ctx.storage.sql.exec(`CREATE TABLE replaced (
+        id TEXT PRIMARY KEY, stream TEXT NOT NULL, sender TEXT NOT NULL,
+        seq INTEGER NOT NULL, received INTEGER NOT NULL
+      )`);
+    });
   }
+  const report = await measure(stub);
+  await runInDurableObject(stub, (account: Account) => {
+    account.limitsOverride = { pruneMinAgeMs: 0 };
+  });
   const ws = (await fetchRelay(new Request(BASE + await t.client.subscribePath(t.account, 0),
     { headers: { upgrade: "websocket" } }))).webSocket!;
   const next = () => new Promise<string>(resolve => ws.addEventListener("message",
@@ -60,20 +75,75 @@ it("profiles a device on the local relay", async () => {
     expect(reply.body.accepted).toHaveLength(events.length);
     return report(label);
   }
-  await send("seed", [heartbeat(), ...totals(), contribution()]);
-  await send("idle", [heartbeat()]);
-  await send("steady", [heartbeat(), ...totals()]);
+  const original = heartbeat();
+  await send("seed", [original, ...totals(), contribution()]);
+  const replacement = layout === "existing" ? 6 : 5;
+  expect(await send("idle", [heartbeat()])).toBe(replacement + 2);
+  expect(await send("steady", [heartbeat(), ...totals()])).toBe(3 * replacement + 2);
   await send("shared", [contribution()]);
+  const retry = await t.client.append(t.account, [await original]);
+  expect(retry.body.accepted[0].seq).toBe(1);
+  expect(report("replaced retry")).toBe(0);
   const first = event(detail);
   await send("detail", [first]);
-  await send("retry", [first]);
+  expect(await send("retry", [first])).toBe(0);
   await send("switch", [event(detail), event(detail)]);
   await send("catch-up", Array.from({ length: 256 }, () => event(detail)));
-  const read = await t.client.read(t.account);
-  expect(read.status).toBe(200);
+  const read = await t.client.read(t.account, { limit: 1000 });
+  expect(read.body.events).toHaveLength(263);
+  expect(read.body.events.slice(0, 4).map((e: { seq: number }) => e.seq)).toEqual([6, 7, 8, 9]);
   report("read");
-  const prune = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, 269));
-  expect(prune.body.events).toBe(259);
+  const prune = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, read.body.next + 1));
+  expect(prune.body).toMatchObject({ events: 259, tombstones: 5 });
   report("prune");
   ws.close();
+}, 30000);
+
+// Run separately from the small regression case. A day's traffic is compressed
+// in time using the test environment’s rate ceiling.
+it.runIf(import.meta.env.VITE_COST_DAY === "1")("replays an eight-hour day and its eventual prune", async () => {
+  const t = await newAccount();
+  const detail = await newStream(t);
+  const state = await newStream(t);
+  const summary = await newStream(t);
+  const stub = env.ACCOUNT.getByName(t.account);
+  const size = () => runInDurableObject(stub, (_, ctx) => ctx.storage.sql.databaseSize);
+  const report = await measure(stub);
+  const start = await size();
+  const slots = Array.from({ length: 4 }, () => b64(randomBytes(16)));
+  let requests = 0;
+  let head = 0;
+  const event = (stream: string, slot?: string) =>
+    signEvent(t.root, { stream, slot, body: randomBytes(256) });
+  async function append(batch: ReturnType<typeof event>[]) {
+    const reply = await t.client.append(t.account, await Promise.all(batch));
+    expect(reply.body.accepted).toHaveLength(batch.length);
+    requests++;
+    head += batch.length;
+  }
+  for (let minute = 0; minute < 480; minute++) {
+    if (minute % 5 === 0) {
+      await append([event(state, slots[0]), event(summary, slots[1]), event(summary, slots[2])]);
+    }
+    if (minute % 8 === 0) await append([event(detail), event(detail)]);
+    if (minute < 60) await append([event(state, slots[3])]);
+  }
+  report("online");
+  const online = await size();
+  // A further 240 switches while disconnected. On reconnect the outbox
+  // drains in order, then a subscriber reads the surviving rows.
+  for (const count of [256, 224]) await append(Array.from({ length: count }, () => event(detail)));
+  report("offline drain");
+  const end = await size();
+  const read = await t.client.read(t.account, { limit: 1000 });
+  expect(read.body.events).toHaveLength(604);
+  expect(read.body.next).toBe(head);
+  report("resumed read");
+  await runInDurableObject(stub, (account: Account) => {
+    account.limitsOverride = { pruneMinAgeMs: 0 };
+  });
+  const prune = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, head + 1));
+  expect(prune.body).toMatchObject({ events: 600, tombstones: 344 });
+  report("daily prune");
+  console.log({ requests, head, start, online, end, envelopeBytes: prune.body.bytes });
 }, 30000);

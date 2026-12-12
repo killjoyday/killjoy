@@ -109,13 +109,15 @@ CREATE INDEX events_by_stream ON events (stream, seq);
 CREATE UNIQUE INDEX events_by_slot ON events (stream, sender, slot) WHERE slot IS NOT NULL;
 -- Events removed by slot replacement. Kept so that re-sending one returns its
 -- original seq instead of bringing it back.
+-- Key new tables directly by id to avoid a second write for a unique
+-- index. Existing accounts keep their rowid table and use the same queries.
 CREATE TABLE replaced (
   id TEXT PRIMARY KEY,
   stream TEXT NOT NULL,
   sender TEXT NOT NULL,
   seq INTEGER NOT NULL,
   received INTEGER NOT NULL
-);
+) WITHOUT ROWID;
 `;
 
 // Stored byte counters live in separate tables created lazily so existing
@@ -965,7 +967,6 @@ export class Account extends DurableObject<Env> {
         .toArray()[0];
       let clientBytes = clientRow?.bytes ?? 0;
       let clientEvents = clientRow?.events ?? 0;
-      let usageChanged = false;
 
       for (const { envelope: e } of checked) {
         const prior = this.sql
@@ -1036,7 +1037,17 @@ export class Account extends DurableObject<Env> {
           }
         }
         if (old) {
-          this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq);
+          // The slot lookup fixed stream, sender and slot. Move that row to
+          // the new sequence without a separate delete, retaining the old
+          // receipt for retries, including retries later in this batch.
+          this.sql.exec(
+            "UPDATE events SET seq = ?, id = ?, received = ?, envelope = ? WHERE seq = ?",
+            seq,
+            e.id,
+            now,
+            json,
+            old.seq,
+          );
           this.sql.exec(
             "INSERT INTO replaced (id, stream, sender, seq, received) VALUES (?, ?, ?, ?, ?)",
             old.id,
@@ -1045,29 +1056,31 @@ export class Account extends DurableObject<Env> {
             old.seq,
             old.received,
           );
+        } else {
+          this.sql.exec(
+            "INSERT INTO events (seq, id, stream, sender, slot, received, envelope) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            seq,
+            e.id,
+            e.stream,
+            e.sender,
+            e.slot ?? null,
+            now,
+            json,
+          );
+          clientEvents += 1;
         }
         meta.seq = seq;
-        this.sql.exec(
-          "INSERT INTO events (seq, id, stream, sender, slot, received, envelope) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          seq,
-          e.id,
-          e.stream,
-          e.sender,
-          e.slot ?? null,
-          now,
-          json,
-        );
         clientBytes += delta;
         accountBytes += delta;
         if (limited) limitedBytes += delta;
-        if (!old) clientEvents += 1;
-        usageChanged = true;
         accepted.push({ id: e.id, seq, received: now });
         fresh.push({ stream: e.stream, json });
       }
+      if (fresh.length === 0) return;
       meta.last_received = now;
       this.sql.exec("UPDATE meta SET seq = ?, last_received = ?", meta.seq, meta.last_received);
-      if (usageChanged) {
+      // Equal-size replacements still advance both sequence watermarks.
+      if (clientBytes !== clientRow?.bytes || clientEvents !== clientRow?.events) {
         this.sql.exec(
           `INSERT INTO client_usage (sender, bytes, events) VALUES (?, ?, ?)
            ON CONFLICT (sender) DO UPDATE SET bytes = excluded.bytes, events = excluded.events`,
@@ -1075,8 +1088,8 @@ export class Account extends DurableObject<Env> {
           clientBytes,
           clientEvents,
         );
-        this.sql.exec("UPDATE quota_state SET seq = ?, total_bytes = ? WHERE id = 1", meta.seq, accountBytes);
       }
+      this.sql.exec("UPDATE quota_state SET seq = ?, total_bytes = ? WHERE id = 1", meta.seq, accountBytes);
     });
     this.meta = meta;
 
