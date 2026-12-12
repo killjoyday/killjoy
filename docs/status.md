@@ -4,7 +4,7 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
-- **Android closed test**: The static site now has an `/android` page for joining the Google Group, opting in on Google Play and testing a first rule for at least 14 consecutive days. It uses the Killjoy face while the film awaits clearance. Checked locally in Wrangler. Not deployed.
+- **Android closed test**: The static site now has an `/android` page for joining the Google Group, opting in on Google Play and testing a first rule for at least 14 consecutive days. It uses the Killjoy face while the film awaits clearance. The home page now links directly to the beta from Get Killjoy, explains the connector and its permissions, and links to the MIT-licensed source. Checked both hero states and the mobile signup path locally and on killjoy.day. Deployed both pages to `killjoy-site` (commits `bce003e` and `ea58e4c`, Worker version `03ae6eee-f42c-4863-8962-0d447de6d58e`). Google requires sign-in to verify enrollment.
 
 ## 2026-12-09
 
