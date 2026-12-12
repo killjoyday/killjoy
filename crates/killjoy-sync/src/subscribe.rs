@@ -475,6 +475,104 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn negotiated_writer_replays_exact_request_over_http_after_lost_reply() {
+        use killjoy_model::{SocketOp, SocketRequest};
+
+        struct LostReply(mpsc::Sender<HttpRequest>, mpsc::Sender<SocketRequest>);
+
+        impl Transport for LostReply {
+            fn http(
+                &self,
+                req: HttpRequest,
+            ) -> TransportFuture<'_, Result<HttpResponse, SyncError>> {
+                self.0.try_send(req).unwrap();
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        retry_after: None,
+                        body: br#"{"accepted":[],"rejected":[]}"#.to_vec(),
+                    })
+                })
+            }
+
+            fn connect_ws(
+                &self,
+                _: String,
+                _: Duration,
+            ) -> TransportFuture<'_, Result<WsConnection, SyncError>> {
+                let capture = self.1.clone();
+                Box::pin(async move {
+                    let (tx, mut outgoing) = mpsc::channel(2);
+                    let (incoming, rx) = mpsc::channel(2);
+                    tokio::spawn(async move {
+                        incoming
+                            .send(Ok(WsIncoming::Text(
+                                r#"{"t":"hello","now":1796500000000,"head":0,"requests":1}"#.into(),
+                            )))
+                            .await
+                            .unwrap();
+                        for expected in [SocketOp::Streams, SocketOp::Events] {
+                            let Some(WsOutgoing::Text(text)) = outgoing.recv().await else {
+                                panic!()
+                            };
+                            let frame: SocketRequest = serde_json::from_str(&text).unwrap();
+                            assert_eq!(frame.op, expected);
+                            if expected == SocketOp::Events {
+                                capture.send(frame).await.unwrap();
+                                return; // disconnect without the append result
+                            }
+                            let result = serde_json::json!({"t":"result", "id":frame.id, "status":200,
+                                "body":r#"{"streams":[]}"#});
+                            incoming
+                                .send(Ok(WsIncoming::Text(result.to_string())))
+                                .await
+                                .unwrap();
+                        }
+                    });
+                    Ok(WsConnection { tx, rx })
+                })
+            }
+        }
+
+        let (http, mut received) = mpsc::channel(1);
+        let (ws, mut sent) = mpsc::channel(1);
+        let client = RelayClient::with_transport(
+            "https://relay.example.com",
+            Arc::new(LostReply(http, ws)),
+            Arc::new(killjoy_crypto::Identity::generate()),
+        )
+        .unwrap();
+        let account = AccountId::parse("a_abcdefghijklmnopqrstuvwxyz").unwrap();
+        let mut subscription = client
+            .subscribe(&account, 0, SubscribeConfig::default())
+            .await
+            .unwrap();
+        assert!(matches!(
+            subscription.next().await,
+            Some(Ok(SubscribeMessage::Hello { .. }))
+        ));
+        let writer = client.clone();
+        assert!(writer
+            .list_streams(&account)
+            .await
+            .unwrap()
+            .streams
+            .is_empty());
+        assert!(received.try_recv().is_err());
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../testdata/vectors/event.json")).unwrap();
+        let event = serde_json::from_value(vector["envelope"].clone()).unwrap();
+        writer.append_events(&account, &[event]).await.unwrap();
+        let frame = sent.try_recv().unwrap();
+        let retry = received.try_recv().unwrap();
+        assert_eq!(retry.body.unwrap(), frame.body.as_bytes());
+        assert!(retry
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("killjoy-signature") && v == &frame.signature));
+    }
+
     #[test]
     fn backoff_is_bounded_and_capped() {
         let initial = Duration::from_millis(100);

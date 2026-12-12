@@ -244,7 +244,7 @@ describe("the share of apps and agents", () => {
     expect((await t.client.append(t.account, [await signEvent(t.root, { stream, body: randomBytes(200) })])).status).toBe(200);
   });
 
-  it("frees the account once the app that filled it is revoked", async () => {
+  it.each([false, true])("frees the account once the app that filled it is revoked (packed=%s)", async packed => {
     const t = await newAccount();
     const rules = await newStream(t);
     const app = await addLimited(t, [rules]);
@@ -259,6 +259,9 @@ describe("the share of apps and agents", () => {
 
     // The app has filled the share: the other app can't add.
     const filled = await counters(t, app.identity.client);
+    const convert = (enabled: boolean) => runInDurableObject(env.ACCOUNT.getByName(t.account),
+      (account: Account) => account["convertStore"](enabled));
+    if (packed) await convert(true);
     await setLimits(t, { maxLimitedBytes: filled.usage!.bytes + 10 });
     const later = await signEvent(other.identity, { stream: other.ext, body: randomBytes(200) });
     expect((await other.client.append(t.account, [later])).status).toBe(507);
@@ -270,6 +273,7 @@ describe("the share of apps and agents", () => {
     const cleared = await t.client.prune(t.account, record);
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(201);
     expect(cleared.body.events).toBe(3);
+    if (packed) await convert(false);
     const after = await counters(t, app.identity.client);
     expect(after.usage).toEqual({ bytes: filled.usage!.bytes - cleared.body.bytes, events: 1 });
     expect(after.total).toBe(after.actual);
