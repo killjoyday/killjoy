@@ -15,7 +15,7 @@ use crate::idle::DEFAULT_IDLE_TIMEOUT_MS;
 use crate::notice::{NoticeLimiter, NoticeText};
 use crate::plan::{self, DryRunLog, Step, Support};
 use crate::sys::ui::{Command, LockOut, UiThread};
-use crate::sys::win::{self, Hwnd};
+use crate::sys::win;
 
 const OBSERVATION_BUFFER: usize = 64;
 /// A foreground notification can arrive before a new window is visible
@@ -192,7 +192,7 @@ impl WindowsPlatform {
 }
 
 /// Polls `done` until it is true or `grace` has passed.
-fn wait_until(grace: Duration, done: impl Fn() -> bool) -> bool {
+fn wait_until(grace: Duration, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + grace;
     loop {
         if done() {
