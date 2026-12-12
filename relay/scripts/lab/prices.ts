@@ -7,6 +7,8 @@ function input(name: string, fallback: number) {
   if (!Number.isFinite(value) || value < 0) throw new Error(name);
   return value;
 }
+const integrated = process.env.INTEGRATED === "1";
+const reconnects = input("RECONNECTS", 0);
 const ops = input("USD_HOUR", 75);
 const cfHours = input("CF_HOURS", 1);
 const hostHours = input("HOST_HOURS", 4);
@@ -49,9 +51,9 @@ function estimate(name: Scenario, devices: number, design: Design) {
   const replaced = coordination + totals * (c.hours * 12 - 1);
   const appends = coordination + pairs + drain;
   const pings = (c.hours + idle) * 120;
-  const refresh = (c.hours + idle) * 8;
-  const calls = appends + refresh + 2;
-  const http = socket ? 2 + fallback * (calls - 2) : calls; // upgrade and signed prune
+  const refresh = (c.hours + idle) * 8 + 2 * reconnects;
+  const calls = appends + refresh + 2 + reconnects;
+  const http = socket ? 2 + reconnects + fallback * (appends + refresh) : calls; // upgrade and signed prune
   const incoming = pings + calls - http;
   const wire = details * 610 + (replaced + totals) * (local ? 685 : 640);
   const compact = (hold * bytes[name][local ? 1 : 0] * 1.15 + wire + 200000 + totals * 365 * 650) * storageFactor;
@@ -74,12 +76,29 @@ function estimate(name: Scenario, devices: number, design: Design) {
       + bill(devices / M, 10, 0.36);
     return { compute, disks, balancer, egress, backup, monitoring: 20, labor: ops * hostHours };
   }
-  const writes = packed ? appends * (1 + overhead) + 8
+  // Year replay at 90 days retained. 216 batches + a seal and cross-page
+  // slot retirement + four writes for compaction, usage and prune evidence.
+  const measured = integrated && (design === "packedHTTP" || design === "packedWS");
+  const extraPage = name === "heavy" || name === "catchup" ? 1 : 0;
+  const writes = measured ? appends * (1 + overhead) + 6 + extraPage
+    : packed ? appends * (1 + overhead) + 8
     : replaced * 5 + totals * 4 + coordination * 2.5 + pairs * 9 + offline * 6 + drain * 3
       + details + replaced + 5;
-  const stored = packed ? compact :
+  // Extrapolate other profiles from the year-old base database, using
+  // fresh database growth for extra switches and shared contributions.
+  const baseBytes = name === "idle" ? 1100000 : name === "light" ? 2400000 : 8192000;
+  const dailyGrowth = name === "idle" ? 9000 : name === "light" ? 21000 : 85000;
+  const extra = extraPage ? 249856 : name === "shared" ? 12288 : 0;
+  const stored = measured ? (baseBytes + extra * hold + dailyGrowth * (hold - 90)
+      + idle * 12 * hold * 90) * storageFactor
+    : packed ? compact :
     (hold * (details * 1000 + replaced * 160) + 365 * totals * 1100 + 200000) * storageFactor;
-  const reads = 4 * pings + 20 * refresh + 4040 + 16 * pairs + 2 * details + 4 * offline
+  // 23,798 cold append reads include the directory. Add subscriber
+  // validation, refreshes, pruning and larger directories on busy accounts.
+  const probes = (hold + 2) * (1 + extraPage) * c.devices;
+  const reads = measured ? 4 * pings + 20 * refresh + (109 + 10 * (1 + reconnects)) * c.devices
+    + appends * (probes + 27 + 12 * (c.devices - 1)) + offline * 2
+    : 4 * pings + 20 * refresh + 4040 + 16 * pairs + 2 * details + 4 * offline
     + (packed ? hold * appends : hold * replaced * c.devices) + appends * (c.devices - 1) * 8;
   const seconds = 0.128 * ((packed ? tailCost : 5) * appends + 5 * (calls - appends) + pingCost * pings) / 1000;
   const ingested = calls * trace * 0.01 * volume / GB;
@@ -88,7 +107,7 @@ function estimate(name: Scenario, devices: number, design: Design) {
     storage: bill(stored * devices / GB, 5, 0.20),
     requests: bill((http + incoming / 20) * volume / M, 1, 0.15),
     duration: bill(seconds * volume / M, 0.4, 12.50),
-    worker: bill((http + 1) * volume / M, 10, 0.30) + bill((http + 1) * volume / M, 30, 0.02),
+    worker: bill((http + 1 + reconnects) * volume / M, 10, 0.30) + bill((http + 1 + reconnects) * volume / M, 30, 0.02),
     tracing: bill(ingested, 50, 0.25) + bill(ingested * 7 / 30, 10, 0.10), labor: ops * cfHours,
   };
 }
@@ -97,6 +116,7 @@ console.log("scenario,devices,design,infra,withLabor,perDevice");
 for (const name of Object.keys(cases) as Scenario[]) {
   for (const devices of [1000, 10000, 100000]) {
     for (const design of designs) {
+      if (integrated && design !== "packedHTTP" && design !== "packedWS" && design !== "current") continue;
       const items = estimate(name, devices, design);
       const total = Object.values(items).reduce((a, b) => a + b, 0);
       console.log([name, devices, design, (total - items.labor).toFixed(2), total.toFixed(2),

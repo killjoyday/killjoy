@@ -1,5 +1,7 @@
 # How close can full sync get to one US cent?
 
+See [the integrated results and rollout procedure](relay-rollout.md) for the implementation following this study.
+
 2026-12-13. Local experiments against `52f580a`. No production data, infrastructure changes or client protocol changes. Costs are monthly USD estimates. The measured results are row counts, byte lengths and local disk timings.
 
 **Recommendation.** Keep free local use. For sync, prototype one durable account update per accepted batch behind the existing HTTP API first. Then negotiate signed socket requests on the same hibernating connection. Preserve the HTTP path. Do not promise one cent. At 100k base devices this combination models at $855 infrastructure or $930 including a small maintenance allowance. The $70 margin disappears with 20% HTTP fallback. A three-replica service has similar modeled cost, more operational risk and unproven capacity. Local-only detail could be a distinct privacy choice for users willing to lose features.

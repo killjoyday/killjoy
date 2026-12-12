@@ -4,8 +4,9 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vitest";
 import type { Account } from "../src/account";
-import { b64, randomBytes, signEvent, signPrune } from "./client";
-import { BASE, fetchRelay, newAccount, newStream } from "./helpers";
+import { frame, subscribe } from "./socket";
+import { createTestAccount, b64, randomBytes, signEvent, signPrune } from "./client";
+import { BASE, SIGNUP_TOKEN, addClient, rootOf, fetchRelay, newAccount, newStream } from "./helpers";
 
 async function measure(stub: ReturnType<typeof env.ACCOUNT.getByName>) {
   const cursors: { rowsRead: number; rowsWritten: number }[] = [];
@@ -101,10 +102,12 @@ it.each(["new", "existing"])("profiles a device with the %s schema", async layou
 
 // Run separately from the small regression case. A day's traffic is compressed
 // in time using the test environment’s rate ceiling.
-it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "packed-online", "packed-offline", "packed-shared"])(
+it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "packed-online", "packed-offline", "packed-shared", "packed-socket", "packed-socket-shared"])(
   "replays an eight-hour day with 240 extra switches %s and its eventual prune",
   async mode => {
-    const t = await newAccount();
+    const socket = mode.includes("socket");
+    const t = socket ? await createTestAccount(BASE, fetchRelay, SIGNUP_TOKEN,
+      "a_" + (mode.endsWith("shared") ? "e" : "d").repeat(26)) : await newAccount();
     const detail = await newStream(t);
     const state = await newStream(t);
     const summary = await newStream(t);
@@ -117,6 +120,22 @@ it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "pack
     }
     const size = () => runInDurableObject(stub, (_, ctx) => ctx.storage.sql.databaseSize);
     const report = await measure(stub);
+    const reader = socket && shared ? await addClient(t, rootOf(t), {
+      kind: "device", streams: { "*": ["read", "append"] },
+    }) : undefined;
+    const peer = reader && await subscribe(reader.client, t.account);
+    if (peer) expect(await peer.next()).toMatchObject({ requests: 1 });
+    let sub = socket ? await subscribe(t.client, t.account) : undefined;
+    let id = 0;
+    if (sub) {
+      expect(await sub.next()).toMatchObject({ requests: 1 });
+      report("upgrade");
+      for (const op of ["grants", "grants", "streams"] as const) {
+        sub.ws.send(JSON.stringify(await frame(t.client, t.account, ++id, op)));
+        expect(await sub.next()).toMatchObject({ status: 200, id });
+        expect(report("refresh " + op)).toBe(id === 1 ? 3 : 0);
+      }
+    }
     const start = await size();
     const slots = Array.from({ length: 4 }, () => b64(randomBytes(16)));
     const times: number[] = [];
@@ -127,9 +146,20 @@ it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "pack
     async function append(batch: ReturnType<typeof event>[]) {
       const events = await Promise.all(batch);
       const start = performance.now();
-      const reply = await t.client.append(t.account, events);
+      let result;
+      if (sub) {
+        sub.ws.send(JSON.stringify(await frame(t.client, t.account, ++id, "events", events)));
+        const delivery = await sub.next();
+        expect(delivery.events[0].seq).toBe(head + 1);
+        if (peer) expect((await peer.next()).events[0].seq).toBe(head + 1);
+        const reply = await sub.next();
+        expect(reply).toMatchObject({ t: "result", status: 200, id });
+        result = JSON.parse(reply.body);
+      } else {
+        result = (await t.client.append(t.account, events)).body;
+      }
       times.push(performance.now() - start);
-      expect(reply.body.accepted).toHaveLength(batch.length);
+      expect(result.accepted).toHaveLength(batch.length);
       requests++;
       head += batch.length;
     }
@@ -145,10 +175,24 @@ it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "pack
     times.sort((a,b) => a - b);
     console.log(mode, { requests, median: times[Math.floor(times.length / 2)], p95: times[Math.floor(times.length * 0.95)] });
     const online = await size();
+    times.length = 0;
+    if (sub) {
+      sub.ws.close();
+      const before = performance.now();
+      sub = await subscribe(t.client, t.account, head - 1);
+      expect(await sub.next()).toMatchObject({ requests: 1, head });
+      expect((await sub.next()).events[0].seq).toBe(head);
+      console.log(mode + " reconnect ms", performance.now() - before);
+      expect(report("reconnect")).toBe(0);
+    }
     // Replay the same foreground/open pairs live or in two outbox batches.
     const batches = mode.endsWith("offline") ? [256, 224] : Array<number>(240).fill(2);
     for (const count of batches) await append(Array.from({ length: count }, () => event(detail)));
     report(mode + " switches");
+    sub?.ws.close();
+    peer?.ws.close();
+    times.sort((a, b) => a - b);
+    console.log(mode + " switches", { samples: times.length, median: times[Math.floor(times.length / 2)], p95: times[Math.floor(times.length * 0.95)] });
     const end = await size();
     const read = await t.client.read(t.account, { limit: 1000 });
     expect(read.body.events).toHaveLength(604);
@@ -165,7 +209,7 @@ it.runIf(import.meta.env.VITE_COST_DAY === "1").each(["online", "offline", "pack
   30000,
 );
 
-it.runIf(import.meta.env.VITE_COST_COLD === "1")("measures the 91st day after signed backfill and eviction", async () => {
+it.runIf(import.meta.env.VITE_COST_COLD === "1")("measures cold days with signed backfill and daily pruning", async () => {
   const t = await newAccount();
   const state = await newStream(t);
   const summary = await newStream(t);
@@ -178,7 +222,8 @@ it.runIf(import.meta.env.VITE_COST_COLD === "1")("measures the 91st day after si
   const start = Date.now();
   const clock = vi.spyOn(Date, "now");
   try {
-    for (let day = 0; day <= 90; day++) {
+    const last = import.meta.env.VITE_COST_YEAR === "1" ? 364 : 90;
+    for (let day = 0; day <= last; day++) {
       clock.mockReturnValue(start + day * 86400000);
       const today = [slot(), slot()];
       const batches = [];
@@ -188,12 +233,18 @@ it.runIf(import.meta.env.VITE_COST_COLD === "1")("measures the 91st day after si
         if (minute < 60) batches.push([event(state, contribution)]);
       }
       const ready = await Promise.all(batches.map(batch => Promise.all(batch)));
-      if (day < 90) {
+      const prune = async () => {
+        const before = (day - 89) * 468 + 1;
+        const result = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, before));
+        expect(result.body).toMatchObject({ events: 120, tombstones: 346 });
+      };
+      if (day !== 90 && day !== last) {
         const all = ready.flat();
         for (let i = 0; i < all.length; i += 256) {
           const slice = all.slice(i, i + 256);
           expect((await t.client.append(t.account, slice)).body.accepted).toHaveLength(slice.length);
         }
+        if (day > 90) await prune();
         continue;
       }
       await evictDurableObject(stub);
@@ -205,14 +256,31 @@ it.runIf(import.meta.env.VITE_COST_COLD === "1")("measures the 91st day after si
         times.push(performance.now() - before);
         expect(result.body.accepted).toHaveLength(batch.length);
       }
-      report("day 91");
+      report("day " + (day + 1));
       const first = times[0];
       times.sort((a, b) => a - b);
       console.log({ first, samples: times.length, median: times[108], p95: times[205],
         bytes: await runInDurableObject(stub, (_, ctx) => ctx.storage.sql.databaseSize) });
-      const result = await t.client.prune(t.account, await signPrune(t.root, t.account, detail, 469));
-      expect(result.body).toMatchObject({ events: 120, tombstones: 346 });
-      report("day 91 prune");
+      await prune();
+      report("day " + (day + 1) + " prune");
+      await evictDurableObject(stub);
+      if (day === 364) {
+        // Rebuild each format from the current pruned history. Compare a
+        // page across the compaction boundary and exact spent/live receipts.
+        const sample = [ready[0]![0]!, ready.at(-1)![0]!];
+        const receipts = await t.client.append(t.account, sample);
+        expect(receipts.body.accepted).toHaveLength(2);
+        const page = await t.client.read(t.account, { limit: 600 });
+        expect(page.body.events).toHaveLength(600);
+        for (const packed of [false, true]) {
+          const before = performance.now();
+          await runInDurableObject(stub, (a: Account) => a["convertStore"](packed));
+          console.log("year conversion ms", { packed, ms: performance.now() - before });
+          await evictDurableObject(stub);
+          expect(await t.client.read(t.account, { limit: 600 })).toEqual(page);
+          expect(await t.client.append(t.account, sample)).toEqual(receipts);
+        }
+      }
     }
   } finally {
     clock.mockRestore();
