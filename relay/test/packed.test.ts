@@ -112,6 +112,10 @@ it("splits a large append, filters streams, preserves order and retries after ev
   expect(await t.client.append(t.account, batch)).toEqual(sent);
   const first = await t.client.read(t.account, { limit: 1000, stream: [stream] });
   expect(first.body.more).toBe(true);
+  // Both conversions must work immediately after an early byte-limit exit.
+  await convert(t, false);
+  expect(await t.client.read(t.account, { limit: 1000, stream: [stream] })).toEqual(first);
+  await convert(t, true);
   const rest = await t.client.read(t.account, { after: first.body.next });
   expect([...first.body.events, ...rest.body.events].map(e => e.id)).toEqual(batch.map(e => e.id));
 }, 30000);
@@ -150,6 +154,44 @@ it("matches the legacy account on the same signed trace, through a partial prune
     await convert(t, false);
     await both(account => t.client.append(account, batch));
     await both(account => t.client.read(account));
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("compacts only adjacent surviving history and retains slot lookups after restart and rollback", async () => {
+  const t = await newAccount();
+  await convert(t, true);
+  const detail = await newStream(t);
+  const other = await newStream(t);
+  const slot = b64(randomBytes(16));
+  const first = await signEvent(t.root, { stream: other, slot });
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  try {
+    for (let day = 0; day < 5; day++) {
+      clock.mockReturnValue(start + day * 86400000);
+      const batch = [await signEvent(t.root, { stream: detail }),
+        day === 0 ? first : await signEvent(t.root, { stream: other })];
+      expect((await t.client.append(t.account, batch)).body.accepted).toHaveLength(2);
+    }
+    clock.mockReturnValue(start + 93 * 86400000);
+    const prune = await signPrune(t.root, t.account, detail, 11);
+    expect((await t.client.prune(t.account, prune)).body.events).toBe(4);
+    await evictDurableObject(stub(t));
+    await runInDurableObject(stub(t), (_, ctx) => {
+      expect(ctx.storage.sql.exec("SELECT n FROM packed_v1 WHERE n>0").toArray()).toEqual([{ n: 8 }]);
+    });
+    const seqs = async (after: number) =>
+      (await t.client.read(t.account, { after })).body.events.map((e: { seq: number }) => e.seq);
+    expect(await seqs(0)).toEqual([2, 4, 6, 8, 9, 10]);
+    expect(await seqs(5)).toEqual([6, 8, 9, 10]);
+    const next = await signEvent(t.root, { stream: other, slot });
+    const appended = await t.client.append(t.account, [next, first]);
+    expect(appended.body.accepted.map((e: { seq: number }) => e.seq)).toEqual([11, 2]);
+    await convert(t, false);
+    expect(await seqs(0)).toEqual([4, 6, 8, 9, 10, 11]);
+    expect(await t.client.append(t.account, [next, first])).toEqual(appended);
   } finally {
     clock.mockRestore();
   }

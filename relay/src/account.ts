@@ -1168,21 +1168,26 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Selects events after `after` in the given streams (all when "*"), oldest first. */
-  private eventsAfter(after: number, streams: "*" | string[], limit: number) {
-    if (this.packed) return new Packed(this.sql).after(after, streams, limit);
-    return streams === "*"
-      ? this.sql.exec<{ seq: number; envelope: string }>(
-          "SELECT seq, envelope FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
-          after,
-          limit,
-        )
-      : this.sql.exec<{ seq: number; envelope: string }>(
-          `SELECT seq, envelope FROM events
-           WHERE seq > ? AND stream IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?`,
-          after,
-          JSON.stringify(streams),
-          limit,
-        );
+  private *eventsAfter(after: number, streams: "*" | string[], limit: number) {
+    if (this.packed) {
+      yield* new Packed(this.sql).after(after, streams, limit);
+      return;
+    }
+    // A capped backlog or read can stop early. Drain bounded chunks before
+    // yielding so an unfinished statement cannot lock a later conversion.
+    const filter = streams === "*" ? "" : "AND stream IN (SELECT value FROM json_each(?))";
+    const args = streams === "*" ? [] : [JSON.stringify(streams)];
+    while (limit > 0) {
+      const count = Math.min(limit, 64);
+      const rows = this.sql.exec<{ seq: number; envelope: string }>(
+        `SELECT seq, envelope FROM events WHERE seq > ? ${filter} ORDER BY seq LIMIT ?`,
+        after, ...args, count,
+      ).toArray();
+      yield* rows;
+      if (rows.length < count) break;
+      after = rows.at(-1)!.seq;
+      limit -= count;
+    }
   }
 
   private read(caller: Caller, url: URL): Response {

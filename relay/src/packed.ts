@@ -216,7 +216,14 @@ export class Packed {
   }
 
   private *pagesAfter(after: number) {
-    for (const page of this.sql.exec<Page>("SELECT n,data FROM packed_v1 WHERE n>? ORDER BY n", after)) {
+    // Finish the SQLite cursor before yielding. A reader can stop at a
+    // byte or row boundary and leave a table lock until garbage collection.
+    for (;;) {
+      const [page] = this.sql.exec<Page>(
+        "SELECT n,data FROM packed_v1 WHERE n>? ORDER BY n LIMIT 1", after,
+      ).toArray();
+      if (!page) break;
+      after = page.n;
       yield decode(page.data);
     }
     yield this.tail;
@@ -247,12 +254,37 @@ export class Packed {
       }
       return false;
     };
-    const pages = this.sql.exec<{ n: number }>("SELECT n FROM packed_v1 WHERE n>0 AND oldest<=?", cutoff).toArray();
+    // Received times never decrease, so eligible sealed pages form a prefix.
+    // Keep adjacent survivors together under the later upper bound. Otherwise
+    // a few daily totals leave a page probe per day for the account's lifetime.
+    const pages = this.sql.exec<{ n: number }>(
+      "SELECT n FROM packed_v1 WHERE n>0 AND oldest<=? ORDER BY n", cutoff,
+    ).toArray();
+    let pending: { n: number; entries: Entry[]; size: number; changed: boolean } | undefined;
     for (const { n } of pages) {
-      const entries = decode(this.sql.exec<Page>("SELECT n,data FROM packed_v1 WHERE n=?", n).one().data);
+      const { data } = this.sql.exec<Page>("SELECT n,data FROM packed_v1 WHERE n=?", n).one();
+      const entries = decode(data);
       const retained = entries.filter(keep);
-      if (retained.length !== entries.length) this.write(n, retained);
+      if (!retained.length) {
+        this.write(n, []);
+        continue;
+      }
+      const changed = entries.length !== retained.length;
+      const size = changed ? encode(retained).data.length : data.length;
+      // The dictionary index can gain up to three digits after a merge.
+      const count = (pending?.entries.length ?? 0) + retained.length;
+      if (pending && count <= MAX_ROWS && pending.size + size + 3 * count <= MAX_BYTES) {
+        this.write(pending.n, []);
+        pending.entries.push(...retained);
+        pending.n = n;
+        pending.size += size;
+        pending.changed = true;
+      } else {
+        if (pending?.changed) this.write(pending.n, pending.entries);
+        pending = { n, entries: retained, size, changed };
+      }
     }
+    if (pending?.changed) this.write(pending.n, pending.entries);
     const count = this.tail.length;
     this.tail = this.tail.filter(keep);
     if (events) {
