@@ -23,16 +23,18 @@ private func launchctl(_ arguments: String...) throws -> String? {
     return String(decoding: data, as: UTF8.self)
 }
 
-private func confirm(_ installed: Bool) -> Bool {
+private func confirm(_ installed: Bool, running: Bool) -> Bool {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.activate(ignoringOtherApps: true)
     let alert = NSAlert()
-    alert.messageText = installed ? "Killjoy starts at login" : "Start Killjoy at login?"
+    alert.messageText = installed
+        ? (running ? "Killjoy is running" : "Killjoy isn’t running. Check Login Items.")
+        : "Start Killjoy at login?"
     alert.informativeText = """
     Killjoy records which app is in front and when you’re idle. It can hide apps your rules block. Your work stays open.
 
-    This continues when you quit the window. You don’t need to grant Accessibility or Screen Recording access.
+    This continues when you close the window. You don’t need to grant Accessibility or Screen Recording access.
     """
     alert.addButton(withTitle: installed ? "Done" : "Start at login")
     alert.addButton(withTitle: installed ? "Open Login Items" : "Cancel")
@@ -71,7 +73,7 @@ func manage(_ action: String) throws {
               !daemon.path.contains("/AppTranslocation/"), !daemon.path.hasPrefix("/Volumes/")
         else { throw LoginError.unavailable }
         if !installed || action == "permissions" {
-            let accepted = confirm(installed)
+            let accepted = confirm(installed, running: running)
             if installed { return }
             if !accepted { exit(3) }
         }

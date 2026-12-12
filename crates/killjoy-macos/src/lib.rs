@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(active.changes(&idle), [Active]);
         assert_eq!(Sample::default().changes(&idle), [Foreground(None), Active]);
         assert!(
-            matches!(&front(2,0).changes(&active)[..], [Foreground(None),Foreground(Some(f))] if f.pid==Some(2))
+            matches!(&front(2, 0).changes(&active)[..], [Foreground(None), Foreground(Some(f))] if f.pid == Some(2))
         );
     }
 
@@ -317,23 +317,34 @@ echo malformed
         )
         .unwrap();
         fs::set_permissions(&mac.helper, fs::Permissions::from_mode(0o700)).unwrap();
-        timeout(Duration::from_secs(8),async {
+        let mut changes = mac.changes();
+        timeout(Duration::from_secs(8), async {
             for _ in 0..2 {
-                let mut stream=mac.start().await.unwrap();
-                assert!(matches!(stream.next().await.unwrap().kind,ObservationKind::Foreground(Some(f)) if f.pid==Some(42)));
-                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Idle);
-                assert_eq!(mac.capabilities().observe,["foreground","idle"]);
-                assert_eq!(mac.capabilities().enforce,["block"]);
+                let mut stream = mac.start().await.unwrap();
+                changes.changed().await.unwrap();
+                let first = stream.next().await.unwrap();
+                assert!(
+                    matches!(first.kind, ObservationKind::Foreground(Some(f)) if f.pid == Some(42))
+                );
+                assert_eq!(stream.next().await.unwrap().kind, ObservationKind::Idle);
+                assert_eq!(mac.capabilities().observe, ["foreground", "idle"]);
+                assert_eq!(mac.capabilities().enforce, ["block"]);
                 assert!(mac.apply(&block()).await.is_enforced());
-                let marker=mac.helper.with_extension("stop");
-                fs::write(&marker,"").unwrap();
-                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Foreground(None));
-                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Active);
+                let marker = mac.helper.with_extension("stop");
+                fs::write(&marker, "").unwrap();
+                changes.changed().await.unwrap();
+                assert_eq!(
+                    stream.next().await.unwrap().kind,
+                    ObservationKind::Foreground(None)
+                );
+                assert_eq!(stream.next().await.unwrap().kind, ObservationKind::Active);
                 assert!(stream.next().await.is_none());
                 assert!(mac.capabilities().observe.is_empty());
                 assert!(mac.capabilities().enforce.is_empty());
                 fs::remove_file(marker).unwrap();
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

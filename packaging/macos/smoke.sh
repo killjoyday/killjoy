@@ -16,6 +16,7 @@ for i in {1..40}; do
   sleep .25
 done
 jq -e '.capabilities.platform == "macos"' "$HOME/status"
+"$bin/killjoy" --json service status | jq -e '.api.capabilities.platform == "macos" and (.installed | type == "boolean")'
 socket="$HOME/Library/Application Support/Killjoy/run/killjoy.sock"
 test -S "$socket"
 "$bin/killjoy" open --print | grep -Eq '^http://127\.0\.0\.1:[0-9]+/\?token=.+'

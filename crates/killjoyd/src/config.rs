@@ -15,10 +15,12 @@ pub struct Args {
     /// missing default file is fine, a missing named one is an error.
     #[arg(long, env = "KILLJOY_CONFIG", value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Where the node keeps its database. Default $XDG_DATA_HOME/killjoy.
+    /// Where the node keeps its database. Default $XDG_DATA_HOME/killjoy,
+    /// or ~/Library/Application Support/Killjoy/data on Mac without XDG.
     #[arg(long, env = "KILLJOY_DATA_DIR", value_name = "DIR")]
     pub data_dir: Option<PathBuf>,
-    /// The local API socket. Default $XDG_RUNTIME_DIR/killjoy/killjoy.sock.
+    /// The local API socket. Default $XDG_RUNTIME_DIR/killjoy/killjoy.sock,
+    /// or ~/Library/Application Support/Killjoy/run/killjoy.sock on Mac without XDG.
     #[arg(long, env = "KILLJOY_SOCKET", value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// This device's name on the account. Default the host name.
@@ -125,13 +127,10 @@ impl Environment {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let data = var("XDG_DATA_HOME");
-        #[cfg(target_os = "macos")]
-        let data = data.or_else(|| Some(var("HOME")?.join("Library/Application Support/Killjoy")));
         Self {
             home: var("HOME"),
             xdg_config_home: var("XDG_CONFIG_HOME"),
-            xdg_data_home: data,
+            xdg_data_home: var("XDG_DATA_HOME"),
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             host_name: host_name(),
             zone: system_zone(),
@@ -149,10 +148,15 @@ impl Environment {
             .or_else(|| self.home.as_ref().map(|h| h.join(".config")))
     }
 
-    fn data_home(&self) -> Option<PathBuf> {
-        self.xdg_data_home
-            .clone()
-            .or_else(|| self.home.as_ref().map(|h| h.join(".local/share")))
+    fn data_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.xdg_data_home {
+            return Some(dir.join("killjoy"));
+        }
+        let home = self.home.as_ref()?;
+        #[cfg(target_os = "macos")]
+        return Some(home.join("Library/Application Support/Killjoy/data"));
+        #[cfg(not(target_os = "macos"))]
+        Some(home.join(".local/share/killjoy"))
     }
 }
 
@@ -172,8 +176,7 @@ impl Config {
         let data_dir = match args.data_dir.clone().or(file.data_dir) {
             Some(dir) => dir,
             None => env
-                .data_home()
-                .map(|d| d.join("killjoy"))
+                .data_dir()
                 .context("no data directory: set XDG_DATA_HOME or HOME, or pass --data-dir")?,
         };
         let socket = match args.socket.clone().or(file.socket) {
@@ -316,9 +319,16 @@ mod tests {
     fn defaults_follow_the_xdg_directories() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::resolve(&Args::default(), &env(dir.path())).unwrap();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             config.data_dir,
             dir.path().join("home/.local/share/killjoy")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            config.data_dir,
+            dir.path()
+                .join("home/Library/Application Support/Killjoy/data")
         );
         assert_eq!(config.socket, dir.path().join("run/killjoy/killjoy.sock"));
         assert_eq!(config.device_name, "desk");
