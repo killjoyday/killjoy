@@ -69,6 +69,7 @@ pub struct MacPlatform {
     helper: PathBuf,
     dry_run: bool,
     latest: Arc<Mutex<Sample>>,
+    changed: watch::Sender<()>,
 }
 
 impl MacPlatform {
@@ -77,7 +78,13 @@ impl MacPlatform {
             helper: std::env::current_exe()?.with_file_name("killjoy-macos"),
             dry_run,
             latest: Default::default(),
+            changed: watch::channel(()).0,
         })
+    }
+
+    /// Wake the daemon when it needs to publish capabilities between node ticks.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     fn sample(&self) -> Sample {
@@ -105,6 +112,7 @@ impl Observer for MacPlatform {
             let (tx, rx) = mpsc::channel(32);
             let (stop, mut stopped) = watch::channel(false);
             let latest = self.latest.clone();
+            let changed = self.changed.clone();
             tokio::spawn(async move {
                 // A wedged AppKit run loop must not leave stale capabilities
                 // or an idle period in place. The daemon restarts the stream.
@@ -120,6 +128,11 @@ impl Observer for MacPlatform {
                         let mut last = latest.lock().unwrap_or_else(|e| e.into_inner());
                         let next = sample.unwrap_or_default();
                         let changes = next.changes(&last);
+                        if last.front.is_some() != next.front.is_some()
+                            || last.idle_ms.is_some() != next.idle_ms.is_some()
+                        {
+                            changed.send_replace(());
+                        }
                         *last = next;
                         changes
                     };

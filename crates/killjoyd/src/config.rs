@@ -7,11 +7,6 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use serde::Deserialize;
 
-#[cfg(not(target_os = "macos"))]
-use killjoy_linux::DEFAULT_GUARD_SOCKET;
-#[cfg(target_os = "macos")]
-const DEFAULT_GUARD_SOCKET: &str = "/run/killjoy-guard/guard.sock";
-
 /// The Killjoy screen time service.
 #[derive(Debug, Clone, Default, Parser)]
 #[command(name = "killjoyd", version, about)]
@@ -119,7 +114,7 @@ pub struct Environment {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub host_name: Option<String>,
     pub zone: Option<String>,
-    pub default_guard_socket_exists: bool,
+    pub default_guard_socket: Option<PathBuf>,
 }
 
 impl Environment {
@@ -140,8 +135,11 @@ impl Environment {
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             host_name: host_name(),
             zone: system_zone(),
-            default_guard_socket_exists: !cfg!(target_os = "macos")
-                && Path::new(DEFAULT_GUARD_SOCKET).exists(),
+            #[cfg(not(target_os = "macos"))]
+            default_guard_socket: Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
+                .filter(|path| path.exists()),
+            #[cfg(target_os = "macos")]
+            default_guard_socket: None,
         }
     }
 
@@ -225,10 +223,8 @@ impl Config {
             None
         } else if let Some(path) = file.guard_socket {
             Some(absolute(path)?)
-        } else if env.default_guard_socket_exists {
-            Some(PathBuf::from(DEFAULT_GUARD_SOCKET))
         } else {
-            None
+            env.default_guard_socket.clone()
         };
         let accounts_url = args
             .accounts_url
@@ -312,7 +308,7 @@ mod tests {
             xdg_runtime_dir: Some(dir.join("run")),
             host_name: Some("desk".into()),
             zone: Some("Australia/Melbourne".into()),
-            default_guard_socket_exists: false,
+            default_guard_socket: None,
         }
     }
 
@@ -340,14 +336,11 @@ mod tests {
     fn guard_socket_follows_precedence_and_auto_detect() {
         let dir = tempfile::tempdir().unwrap();
         let mut e = env(dir.path());
-        e.default_guard_socket_exists = true;
+        e.default_guard_socket = Some(dir.path().join("guard.sock"));
 
         // Auto-detects default socket when present.
         let detected = Config::resolve(&Args::default(), &e).unwrap();
-        assert_eq!(
-            detected.guard_socket,
-            Some(PathBuf::from(DEFAULT_GUARD_SOCKET))
-        );
+        assert_eq!(detected.guard_socket, e.default_guard_socket);
 
         // `guard = false` in file disables it.
         std::fs::create_dir_all(dir.path().join("config/killjoy")).unwrap();
