@@ -7,6 +7,11 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use serde::Deserialize;
 
+#[cfg(not(target_os = "macos"))]
+use killjoy_linux::DEFAULT_GUARD_SOCKET;
+#[cfg(target_os = "macos")]
+const DEFAULT_GUARD_SOCKET: &str = "/run/killjoy-guard/guard.sock";
+
 /// The Killjoy screen time service.
 #[derive(Debug, Clone, Default, Parser)]
 #[command(name = "killjoyd", version, about)]
@@ -125,14 +130,18 @@ impl Environment {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
+        let data = var("XDG_DATA_HOME");
+        #[cfg(target_os = "macos")]
+        let data = data.or_else(|| Some(var("HOME")?.join("Library/Application Support/Killjoy")));
         Self {
             home: var("HOME"),
             xdg_config_home: var("XDG_CONFIG_HOME"),
-            xdg_data_home: var("XDG_DATA_HOME"),
+            xdg_data_home: data,
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             host_name: host_name(),
             zone: system_zone(),
-            default_guard_socket_exists: Path::new(killjoy_linux::DEFAULT_GUARD_SOCKET).exists(),
+            default_guard_socket_exists: !cfg!(target_os = "macos")
+                && Path::new(DEFAULT_GUARD_SOCKET).exists(),
         }
     }
 
@@ -175,6 +184,7 @@ impl Config {
                 .xdg_runtime_dir
                 .as_ref()
                 .map(|d| d.join("killjoy/killjoy.sock"))
+                .or_else(|| killjoy_api::loopback::platform_socket(env.home.as_deref()))
                 .context("no socket path: set XDG_RUNTIME_DIR, or pass --socket")?,
         };
         let device_name = args
@@ -183,7 +193,7 @@ impl Config {
             .or(file.device_name)
             .or_else(|| env.host_name.clone())
             .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "linux".to_owned());
+            .unwrap_or_else(|| std::env::consts::OS.to_owned());
         let zone = args.zone.clone().or(file.zone).or_else(|| env.zone.clone());
         if let Some(zone) = &zone {
             if zone.parse::<chrono_tz::Tz>().is_err() {
@@ -216,7 +226,7 @@ impl Config {
         } else if let Some(path) = file.guard_socket {
             Some(absolute(path)?)
         } else if env.default_guard_socket_exists {
-            Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
+            Some(PathBuf::from(DEFAULT_GUARD_SOCKET))
         } else {
             None
         };
@@ -336,7 +346,7 @@ mod tests {
         let detected = Config::resolve(&Args::default(), &e).unwrap();
         assert_eq!(
             detected.guard_socket,
-            Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
+            Some(PathBuf::from(DEFAULT_GUARD_SOCKET))
         );
 
         // `guard = false` in file disables it.
@@ -470,6 +480,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn without_a_runtime_directory_the_socket_must_be_named() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env(dir.path());

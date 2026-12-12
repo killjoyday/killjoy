@@ -1,5 +1,5 @@
-//! `killjoyd`: the Killjoy service for Linux desktops. It opens the device node
-//! with the Linux platform, serves the local API on a Unix socket, and runs
+//! `killjoyd`: the Killjoy service for Unix desktops. It opens the device node
+//! with the desktop platform, serves the local API on a Unix socket, and runs
 //! until SIGTERM or SIGINT. See `docs/linux.md`.
 
 mod config;
@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
+#[cfg(not(target_os = "macos"))]
 use killjoy_linux::{BackendKind, LinuxPlatform};
 use killjoy_node::{Node, NodeConfig};
 use killjoy_platform::Platform;
@@ -212,6 +213,16 @@ async fn open_platform(
             tracing::info!("using the scripted test platform in {}", dir.display());
             Arc::new(platform::Scripted::new(dir.clone())?)
         }
+        #[cfg(target_os = "macos")]
+        PlatformChoice::Desktop | PlatformChoice::DryRun => {
+            if guard_socket.is_some() {
+                anyhow::bail!("killjoy-guard is available only on Linux");
+            }
+            Arc::new(killjoy_macos::MacPlatform::new(
+                *choice == PlatformChoice::DryRun,
+            )?)
+        }
+        #[cfg(not(target_os = "macos"))]
         PlatformChoice::Desktop | PlatformChoice::DryRun => {
             let mut linux = detect_linux_platform(guard_socket).await?;
             if *choice == PlatformChoice::DryRun {
@@ -243,6 +254,7 @@ async fn open_platform(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn detect_linux_platform(guard_socket: Option<&Path>) -> Result<LinuxPlatform> {
     let linux = LinuxPlatform::detect_with_guard(guard_socket.map(Path::to_path_buf)).await;
     if *linux.backend() != BackendKind::None {

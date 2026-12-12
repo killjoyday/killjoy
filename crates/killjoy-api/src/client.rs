@@ -71,6 +71,9 @@ pub fn default_socket_path() -> Result<PathBuf, ClientError> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|p| !p.is_empty())
         .map(|dir| PathBuf::from(dir).join("killjoy").join("killjoy.sock"))
+        .or_else(|| {
+            crate::loopback::platform_socket(std::env::var_os("HOME").as_deref().map(Path::new))
+        })
         .ok_or(ClientError::NoSocketPath)
 }
 
