@@ -117,10 +117,14 @@ async function main() {
         await page.screenshot({ path: join(base, 'setup.png') });
         await page.getByRole('button', { name: 'Block app now' }).click();
         await page.waitForURL(/#\/rules\/r_/);
+        console.log('Initial window minimised:', existsSync(join(dir, 'initial')));
         sample.kill();
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+        await page.waitForTimeout(1600);
         const receipt = join(dir, 'reopened');
         sample = launchGame(receipt);
         for (let i = 0; i < 80 && !existsSync(receipt); i++) await page.waitForTimeout(200);
+        console.log('Reopened sample activated:', existsSync(receipt + '.active'), 'exit code:', sample.exitCode);
         assert.ok(existsSync(receipt), 'the reopened sample window was minimised');
         assert.equal(sample.exitCode, null);
         console.log('Rust minimised the Windows sample app');

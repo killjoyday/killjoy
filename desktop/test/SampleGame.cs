@@ -4,10 +4,19 @@ using System;
 using System.Windows.Forms;
 
 class SampleGame : Form {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+
     [STAThread]
     static void Main(string[] paths) {
         var game = new SampleGame { Text = "Sample game", TopMost = true };
-        game.Shown += (sender, args) => game.Activate();
+        // The hosted desktop has had no input for the entire build. Move the
+        // pointer as well as switching windows so the idle observer sees use.
+        game.Shown += (sender, args) => {
+            mouse_event(1, 1, 0, 0, UIntPtr.Zero);
+            game.Activate();
+        };
+        game.Activated += (sender, args) => System.IO.File.WriteAllText(paths[0] + ".active", "active");
         var focus = new Timer { Interval = 300 };
         focus.Tick += (sender, args) => game.Activate();
         focus.Start();
