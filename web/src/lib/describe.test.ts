@@ -36,6 +36,15 @@ function demo(name: string): RuleState {
 }
 
 describe('rule sentences', () => {
+  it('describes local removal without asking a standalone device to sync', () => {
+    const local = { ...ctx, standalone: true };
+    const rule = { ...demo('Bedtime').rule, min_version: 4, retire: { delay_ms: 0 } };
+    expect(retireConsequence(rule, local)).toBe('This block stops immediately.');
+    expect(retireText(rule, local)).not.toContain('sync');
+    expect(ruleParagraph(rule, local).join(' ')).not.toContain('older than');
+    expect(ruleParagraph(rule, ctx).join(' ')).toContain('older than v4');
+  });
+
   it('reads a daily limit', () => {
     expect(ruleSentence(demo('Video budget').rule, ctx)).toBe(
       'Block video after more than 45 minutes of use today across your devices.',

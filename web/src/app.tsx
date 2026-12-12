@@ -106,7 +106,7 @@ export function Foot() {
       {s?.account?.last_heard && !s.account.connected && !s.account.revoked && (
         <div>Last heard {relative(s.account.last_heard, now.value)}</div>
       )}
-      {s && s.outbox > 0 && <div class="num">{count(s.outbox)} waiting to send</div>}
+      {s?.account && s.outbox > 0 && <div class="num">{count(s.outbox)} waiting to send</div>}
       {s && (s.rejected > 0 || s.dropped > 0) && (
         <div class="num">
           <a href={href('devices')} class="foot-link">

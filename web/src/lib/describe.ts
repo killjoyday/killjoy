@@ -24,6 +24,7 @@ import { days, duration, durationWords, list, minuteClock, number, relative, whe
 import { wayText } from './ways';
 
 export interface Context {
+  standalone?: boolean;
   /** The zone times are shown in: the device's. */
   zone: string;
   now: TimeMs;
@@ -304,10 +305,11 @@ export function retireText(rule: Pick<Rule, 'kind' | 'retire'>, ctx: Context): s
   const parts: string[] = [];
   if (delay > 0) {
     parts.push(
-      `To remove this block, request removal — it stays active for ${durationWords(delay)} after your request syncs`,
+      ctx.standalone ? `This block stays active for ${durationWords(delay)} after you ask to remove it`
+        : `To remove this block, request removal — it stays active for ${durationWords(delay)} after your request syncs`,
     );
   } else {
-    parts.push('You can remove this block anytime, and it stops as soon as the request syncs');
+    parts.push(ctx.standalone ? 'You can remove this block at any time' : 'You can remove this block anytime, and it stops as soon as the request syncs');
   }
   if (r.not_before !== undefined) {
     parts.push(`it can’t end before ${when(r.not_before, ctx.zone, ctx.now)}`);
@@ -362,7 +364,7 @@ export function ruleParagraph(rule: Rule, ctx: Context, way?: WayThrough): strin
   const silence = silenceText(rule.on_silence);
   if (silence) out.push(silence);
   if (usesDays(rule.when) || (rule.unless && usesDays(rule.unless.when))) out.push(timeText(rule));
-  if ((rule.min_version ?? 1) > 1) out.push(`Requires a newer version of Killjoy (v${rule.min_version}); older devices block everything this rule covers.`);
+  if (!ctx.standalone && (rule.min_version ?? 1) > 1) out.push(`Devices using a rule model older than v${rule.min_version} block everything this rule covers.`);
   return out;
 }
 
@@ -471,14 +473,14 @@ export function retireConsequence(rule: Rule, ctx: Context): string {
   const at = Math.max(ctx.now + delay, r.not_before ?? 0);
   const parts: string[] = [];
   if (delay === 0 && (r.not_before === undefined || r.not_before <= ctx.now)) {
-    parts.push('This block stops as soon as the request syncs.');
+    parts.push(ctx.standalone ? 'This block stops immediately.' : 'This block stops as soon as the request syncs.');
   } else {
     parts.push(
-      `This block stays active until about ${when(at, ctx.zone, ctx.now)} (${relative(at, ctx.now)}), counted from when your request syncs.`,
+      `This block stays active until about ${when(at, ctx.zone, ctx.now)} (${relative(at, ctx.now)})${ctx.standalone ? '' : ', counted from when your request syncs'}.`,
     );
   }
   if (r.approver) parts.push(`${capital(personName(r.approver, ctx))} must also approve removing it.`);
-  parts.push('You can cancel before then and the rule will carry on as before.');
+  if (!ctx.standalone || at > ctx.now || r.approver) parts.push('You can cancel before then and the rule will carry on as before.');
   return parts.join(' ');
 }
 

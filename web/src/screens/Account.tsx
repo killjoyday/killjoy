@@ -151,7 +151,9 @@ function DeviceAccount() {
     setError(null);
     setNotice(null);
     try {
-      const returnTo = sameDevice ? sameDeviceReturnTarget() : undefined;
+      const returnTo = sameDevice
+        ? window.location.protocol === 'killjoy:' ? await window.desktop.returnTo() : sameDeviceReturnTarget()
+        : undefined;
       const started = await api.startAccountLink({
         purpose,
         ...(returnTo ? { return: returnTo } : {}),

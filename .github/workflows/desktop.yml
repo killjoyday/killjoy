@@ -47,6 +47,7 @@ jobs:
           sudo apt-get install -y ./dist/*.deb
           export XDG_RUNTIME_DIR=$(mktemp -d "${RUNNER_TEMP}/kj.XXXXXX")
           xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- node test/installed.cjs /opt/Killjoy/killjoy-desktop
+          sudo dpkg -i dist/*.deb
           sudo apt-get remove -y killjoy-desktop
           test ! -e /opt/Killjoy/killjoy-desktop
       - name: Build, install and exercise Windows
@@ -63,8 +64,12 @@ jobs:
           if ($result.ExitCode) { throw 'Installation failed' }
           $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter Killjoy.exe | Where-Object { $_.Directory.Name -ne 'bin' } | Select-Object -First 1)
           if (!$exe) { throw 'Installed Killjoy.exe missing' }
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /out:dist/SampleGame.exe /reference:System.Windows.Forms.dll test/SampleGame.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node test/installed.cjs $exe.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $updated = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($updated.ExitCode -or !(Test-Path $exe.FullName)) { throw 'Reinstall failed' }
           $remove = (Get-ChildItem $exe.Directory.FullName -Filter 'Uninstall*.exe').FullName
           Start-Process $remove -ArgumentList '/S' -Wait
           if (Test-Path $exe.FullName) { throw 'Uninstall failed' }
