@@ -217,3 +217,110 @@ impl Enforcer for MacPlatform {
         })
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use killjoy_model::RuleId;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn block() -> Directive {
+        Directive::app(
+            RuleId::parse("r_abcdefghijklmnopqrstuvwxyz").unwrap(),
+            "day.killjoy.fixture",
+            Action::Block { close: true },
+        )
+    }
+
+    fn front(pid: u32, idle_ms: u64) -> Sample {
+        Sample {
+            front: Some(App {
+                id: "day.killjoy.fixture".into(),
+                pid,
+            }),
+            idle_ms: Some(idle_ms),
+        }
+    }
+
+    #[test]
+    fn only_transitions_are_reported_and_missing_input_counts_as_active() {
+        use ObservationKind::*;
+        let active = front(1, 59999);
+        let idle = front(1, 60000);
+        assert_eq!(idle.changes(&active), [Idle]);
+        assert!(front(1, 65000).changes(&idle).is_empty());
+        assert_eq!(active.changes(&idle), [Active]);
+        assert_eq!(Sample::default().changes(&idle), [Foreground(None), Active]);
+        assert!(
+            matches!(&front(2,0).changes(&active)[..], [Foreground(None),Foreground(Some(f))] if f.pid==Some(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_targets_windows_and_dry_runs_never_run_the_helper() {
+        let mut mac = MacPlatform::new(false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        mac.helper = dir.path().join("helper");
+        let marker = dir.path().join("called");
+        fs::write(
+            &mac.helper,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/called\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mac.helper, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(mac.capability_gaps().len(), 2);
+        assert!(mac.capabilities().enforce.is_empty());
+        assert!(matches!(mac.apply(&block()).await, Outcome::Failed { .. }));
+        *mac.latest.lock().unwrap() = front(1, 100);
+        assert!(matches!(
+            mac.apply(&block().with_title("tab")).await,
+            Outcome::Unsupported { .. }
+        ));
+        mac.dry_run = true;
+        assert!(mac.capabilities().enforce.is_empty());
+        assert!(!mac.apply(&block()).await.is_enforced());
+        assert!(!marker.exists());
+        mac.dry_run = false;
+        assert!(matches!(mac.apply(&block()).await, Outcome::Failed { .. }));
+        assert!(marker.exists());
+    }
+
+    #[tokio::test]
+    async fn observer_loss_clears_state_and_restart_reapplies_the_same_block() {
+        let mut mac = MacPlatform::new(false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        mac.helper = dir.path().join("helper");
+        fs::write(
+            &mac.helper,
+            r#"#!/bin/sh
+if [ "$1" = hide ]; then
+    test "$2" = 42 && test "$3" = day.killjoy.fixture
+    exit $?
+fi
+echo '{"front":{"id":"day.killjoy.fixture","pid":42},"idle_ms":61000}'
+while [ ! -f "$0.stop" ]; do sleep .02; done
+echo malformed
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&mac.helper, fs::Permissions::from_mode(0o700)).unwrap();
+        timeout(Duration::from_secs(8),async {
+            for _ in 0..2 {
+                let mut stream=mac.start().await.unwrap();
+                assert!(matches!(stream.next().await.unwrap().kind,ObservationKind::Foreground(Some(f)) if f.pid==Some(42)));
+                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Idle);
+                assert_eq!(mac.capabilities().observe,["foreground","idle"]);
+                assert_eq!(mac.capabilities().enforce,["block"]);
+                assert!(mac.apply(&block()).await.is_enforced());
+                let marker=mac.helper.with_extension("stop");
+                fs::write(&marker,"").unwrap();
+                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Foreground(None));
+                assert_eq!(stream.next().await.unwrap().kind,ObservationKind::Active);
+                assert!(stream.next().await.is_none());
+                assert!(mac.capabilities().observe.is_empty());
+                assert!(mac.capabilities().enforce.is_empty());
+                fs::remove_file(marker).unwrap();
+            }
+        }).await.unwrap();
+    }
+}
