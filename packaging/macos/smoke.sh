@@ -19,6 +19,7 @@ jq -e '.capabilities.platform == "macos"' "$HOME/status"
 socket="$HOME/Library/Application Support/Killjoy/run/killjoy.sock"
 test -S "$socket"
 "$bin/killjoy" open --print | grep -Eq '^http://127\.0\.0\.1:[0-9]+/\?token=.+'
+packaging/macos/app-smoke.sh "$bin"
 kill -TERM "$pid"
 wait "$pid"
 pid=

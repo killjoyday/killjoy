@@ -28,7 +28,10 @@ jobs:
           "$RUNNER_TEMP/helper" status
           "$RUNNER_TEMP/helper" sample | jq -e 'type == "object"'
       - run: rustup toolchain install 1.94.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - run: PROFILE=debug packaging/macos/stage.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
-      - run: cargo test --locked -p killjoy-macos -p killjoyd --bin killjoyd
+      - run: cargo test --locked -p killjoyd --bin killjoyd
       - run: cargo test --locked -p killjoy-macos
       - run: packaging/macos/smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
