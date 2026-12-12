@@ -147,6 +147,7 @@ const EXPECTED_FILES = [
   "pairing.json",
   "prune.json",
   "request.json",
+  "socket.json",
   "stream_key.json",
 ] as const;
 
@@ -470,4 +471,17 @@ describe("shared test vectors", () => {
       expect(await parsed.verify(vec.ticket.public_key), path).toBe(true);
     }
   });
+});
+
+it("verifies each negotiated frame against the corresponding HTTP signing input", async () => {
+  const v = vectorFile<{ account: string; sign_key: string; frames: {
+    op: string; time: number; body: string; signature: string;
+  }[] }>("socket.json");
+  expect(v.frames.map(f => f.op)).toEqual(["events", "grants", "streams"]);
+  for (const f of v.frames) {
+    const digest = b64encode(await sha256(utf8.encode(f.body)));
+    const input = requestSigningInput(f.op === "events" ? "POST" : "GET",
+      `/v1/accounts/${v.account}/${f.op}`, String(f.time), digest);
+    expect(await verifyEd25519(b64decode(v.sign_key)!, b64decode(f.signature)!, input)).toBe(true);
+  }
 });

@@ -14,6 +14,7 @@ mod ids;
 pub mod observe;
 mod rule;
 mod sign;
+mod socket;
 mod stream;
 pub mod summary;
 mod time;
@@ -26,6 +27,7 @@ pub use grant::*;
 pub use ids::{AccountId, ClientId, EventId, PersonId, RuleId, StreamId};
 pub use rule::*;
 pub use sign::{request_signing_input, Signer, REQUEST_CONTEXT};
+pub use socket::{SocketOp, SocketRequest, SocketResult, SOCKET_REQUESTS, SOCKET_REQUEST_LIMIT};
 pub use stream::{stream_id_input, StreamClass, STREAM_CONTEXT};
 pub use time::TimeMs;
 

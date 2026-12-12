@@ -1,0 +1,31 @@
+{
+  "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+  "client": "c_i3nmwrfz52aw3vqhhlrd6bsd7a",
+  "frames": [
+    {
+      "body": "{\"events\":[]}",
+      "id": 1,
+      "op": "events",
+      "signature": "kOmb97eV440djNb56icL6ZYN_CLGtP6k8Xek5gFflbJGUUDipc-_Lw13h5EMtkDVv2IH9VFBrt4avrUn7hLECw",
+      "t": "request",
+      "time": 1796100060000
+    },
+    {
+      "body": "",
+      "id": 2,
+      "op": "grants",
+      "signature": "1Ejsd-9aRFem40U0XxydQoR3I3CpOUKPt40fHii3Gj4VmaOGRSeJ8dS27YoZI-0VBDmyRgDyHuqtPU4H6R37CQ",
+      "t": "request",
+      "time": 1796100060000
+    },
+    {
+      "body": "",
+      "id": 3,
+      "op": "streams",
+      "signature": "M2R_oke6OepkMq77UFKl7_8JD0b8uYcgHC3X56iteOh8HPxNMt4s2n0DlNdiEBCQErgmwz0C7HB9NEoLcMWMCw",
+      "t": "request",
+      "time": 1796100060000
+    }
+  ],
+  "sign_key": "mIRbVXV-l56Eft3MYv0eTLwYwgxHIL5GtjFgRCvSBXQ"
+}

@@ -35,6 +35,7 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Transport only: callers encrypt, decrypt and verify events using `killjoy-crypto`.
 #[derive(Clone)]
 pub struct RelayClient {
+    requests: crate::socket::Requests,
     base_url: Url,
     transport: Arc<dyn Transport>,
     connect_timeout: Duration,
@@ -117,6 +118,7 @@ impl RelayClient {
             )));
         }
         Ok(Self {
+            requests: Default::default(),
             base_url: url,
             transport,
             connect_timeout,
@@ -468,6 +470,7 @@ impl RelayClient {
         config: SubscribeConfig,
     ) -> Result<Subscription, SyncError> {
         connect_subscription(
+            self.requests.clone(),
             self.transport.as_ref(),
             &self.base_url,
             self.signer.as_ref(),
@@ -505,6 +508,7 @@ impl RelayClient {
         if body.is_some() {
             headers.push(("content-type".to_owned(), "application/json".to_owned()));
         }
+        let mut socket_response = None;
         if authenticated {
             let auth = sign_request(
                 self.signer.as_ref(),
@@ -513,22 +517,29 @@ impl RelayClient {
                 local_now_ms(),
                 body_bytes,
             );
+            socket_response = self
+                .requests
+                .try_call(method, &target, &auth, body_bytes, self.read_timeout)
+                .await;
             for (name, value) in auth.headers() {
                 headers.push((name.to_owned(), value));
             }
         }
 
-        let resp = self
-            .transport
-            .http(HttpRequest {
-                method,
-                url: url.into(),
-                headers,
-                body,
-                connect_timeout: self.connect_timeout,
-                read_timeout: self.read_timeout,
-            })
-            .await?;
+        let resp = if let Some(response) = socket_response {
+            response
+        } else {
+            self.transport
+                .http(HttpRequest {
+                    method,
+                    url: url.into(),
+                    headers,
+                    body,
+                    connect_timeout: self.connect_timeout,
+                    read_timeout: self.read_timeout,
+                })
+                .await?
+        };
         let retry_after = parse_retry_after(resp.retry_after.as_deref());
         if !(200..300).contains(&resp.status) {
             return Err(error_from_http(resp.status, retry_after, &resp.body));

@@ -32,7 +32,9 @@ enum WireServerMessage {
     Hello {
         now: TimeMs,
         head: u64,
+        requests: Option<u8>,
     },
+    Result(killjoy_model::SocketResult),
     Events {
         events: Vec<Envelope>,
     },
@@ -67,6 +69,7 @@ impl Stream for Subscription {
 }
 
 pub(crate) async fn connect_subscription(
+    requests: crate::socket::Requests,
     transport: &dyn Transport,
     base_url: &Url,
     signer: &dyn Signer,
@@ -74,6 +77,7 @@ pub(crate) async fn connect_subscription(
     after: u64,
     config: SubscribeConfig,
 ) -> Result<Subscription, SyncError> {
+    let prefix = format!("/v1/accounts/{account}/");
     let ws_url = build_signed_ws_url(
         base_url,
         signer,
@@ -93,6 +97,7 @@ pub(crate) async fn connect_subscription(
 
     runtime::spawn(async move {
         let sink = conn.tx;
+        let mut channel: Option<Arc<crate::socket::Channel>> = None;
         let mut stream = conn.rx;
         // The last `seq` and `received` delivered on this connection.
         let mut stamps = (after, None);
@@ -156,7 +161,15 @@ pub(crate) async fn connect_subscription(
                         Some(Ok(WsIncoming::Text(text))) => {
                             pong_deadline = None;
                             match serde_json::from_str::<WireServerMessage>(text.as_str()) {
-                                Ok(WireServerMessage::Hello { now, head }) => {
+                                Ok(WireServerMessage::Result(reply)) => {
+                                    if let Some(active) = &channel {
+                                        active.complete(reply);
+                                    }
+                                }
+                                Ok(WireServerMessage::Hello { now, head, requests: version }) => {
+                                    if version == Some(killjoy_model::SOCKET_REQUESTS) {
+                                        channel = Some(requests.offer(prefix.clone(), sink.clone()));
+                                    }
                                     if tx.send(Ok(SubscribeMessage::Hello { now, head })).await.is_err() {
                                         break;
                                     }

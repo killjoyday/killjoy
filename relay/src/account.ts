@@ -173,6 +173,7 @@ type Rejected = { id: string; code: string };
 /** What each hibernating WebSocket remembers. */
 interface Attachment {
   client: string;
+  requests?: 1;
 }
 
 function isDevice(caller: Caller): boolean {
@@ -350,7 +351,10 @@ export class Account extends DurableObject<Env> {
     if (!signature || !(await verifyEd25519(b64decode(grant.sign_key)!, signature, input))) {
       throw new HttpError("unauthenticated", "bad request signature");
     }
-    return { client, grant };
+    // A grant may expire or be revoked during signature verification.
+    const current = this.validGrant(client, Date.now());
+    if (!current || current.sign_key !== grant.sign_key) throw new HttpError("unauthenticated", "grant changed");
+    return { client, grant: current };
   }
 
   // --- Grants and their chains ---------------------------------------------
@@ -991,6 +995,13 @@ export class Account extends DurableObject<Env> {
       }
     }
 
+    const current = this.validGrant(caller.client, Date.now());
+    if (!current || current.sign_key !== caller.grant.sign_key) {
+      throw new HttpError("unauthenticated", "grant changed");
+    }
+    for (const { envelope } of checked) {
+      if (!grantAllows(current, envelope.stream, "append")) throw new HttpError("forbidden", "grant changed");
+    }
     const accepted: Accepted[] = [];
     const fresh: Array<{ stream: string; json: string }> = [];
     // Work on a copy of meta, so a failed transaction leaves memory and storage in step.
@@ -1214,9 +1225,10 @@ export class Account extends DurableObject<Env> {
     const after = parseUint(url.searchParams.get("after"), "after", 0);
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, [caller.client]);
-    server.serializeAttachment({ client: caller.client } satisfies Attachment);
+    const requests = this.socketRequestsEnabled() ? 1 : undefined;
+    server.serializeAttachment({ client: caller.client, requests } satisfies Attachment);
     // Nothing below awaits, so no append can slip between the backlog and live events.
-    server.send(JSON.stringify({ t: "hello", now: Date.now(), head: this.meta!.seq }));
+    server.send(JSON.stringify({ t: "hello", now: Date.now(), head: this.meta!.seq, requests }));
     const streams = readableStreams(caller.grant);
     if (streams === "*" || streams.length > 0) {
       const backlog = this.eventsAfter(after, streams, Number.MAX_SAFE_INTEGER);
@@ -1273,12 +1285,71 @@ export class Account extends DurableObject<Env> {
     }
   }
 
+  private socketRequestsEnabled() {
+    return !!this.meta && this.env.SOCKET_ACCOUNTS.split(",").includes(this.meta.account);
+  }
+
+  private readonly busy = new WeakSet<WebSocket>();
+
+  private async socketRequest(ws: WebSocket, frame: Record<string, unknown>) {
+    const { id, op, time, signature, body } = frame;
+    const { client, requests } = ws.deserializeAttachment() as Attachment;
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 1 || id > 0xffffffff ||
+        (op !== "events" && op !== "grants" && op !== "streams") ||
+        typeof body !== "string" || (op !== "events" && body !== "") ||
+        typeof time !== "number" || !Number.isSafeInteger(time) ||
+        typeof signature !== "string" || !/^[a-zA-Z0-9_-]{86}$/.test(signature)) {
+      ws.close(1008, "invalid request frame");
+      return;
+    }
+    const fallback = JSON.stringify({ t: "result", id, status: 0, body: "" });
+    if (!requests || !this.socketRequestsEnabled() || this.busy.has(ws)) {
+      ws.send(fallback);
+      return;
+    }
+    this.busy.add(ws);
+    try {
+      // Neither caller, account, method nor URL is supplied by the frame.
+      // Reuse the exact HTTP signing inputs, route checks and response bodies.
+      const request = new Request(`https://relay.invalid/v1/accounts/${this.meta!.account}/${op}`, {
+        method: op === "events" ? "POST" : "GET",
+        headers: { "killjoy-client": client, "killjoy-time": String(time), "killjoy-signature": signature },
+        body: op === "events" ? body : undefined,
+      });
+      const response = await this.fetch(request);
+      const text = await response.text();
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (response.ok && !this.validGrant(client, Date.now())) {
+        ws.close(4003, "client no longer has a valid grant");
+        return;
+      }
+      const result = JSON.stringify({
+        t: "result", id, status: response.status, body: text,
+        retry_after: response.headers.get("retry-after") ?? undefined,
+      });
+      ws.send(utf8.encode(result).length > MAX_MESSAGE_BYTES ? fallback : result);
+      // Only one failed signature per authenticated connection. Reconnects
+      // go through the Worker's normal per-address authentication limiter.
+      if (response.status === 401) ws.close(1008, "request authentication failed");
+    } finally {
+      this.busy.delete(ws);
+    }
+  }
+
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message === "string" && (message.length > MAX_MESSAGE_BYTES ||
+        utf8.encode(message).length > MAX_MESSAGE_BYTES)) {
+      ws.close(1009, "frame too large");
+      return;
+    }
     let parsed: unknown;
     try {
       parsed = typeof message === "string" ? JSON.parse(message) : null;
     } catch {
       parsed = null;
+    }
+    if ((parsed as { t?: unknown } | null)?.t === "request") {
+      return this.socketRequest(ws, parsed as Record<string, unknown>);
     }
     if ((parsed as { t?: unknown } | null)?.t !== "ping") return;
     const { client } = ws.deserializeAttachment() as Attachment;

@@ -4,6 +4,8 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
+- **Signed subscription requests**. The Rust and TypeScript clients can append and refresh grants and streams on a negotiated connection. HTTP remains available for older peers, larger batches and recovery. The separate relay allowlist defaults to empty. Verified locally with both storage formats.
+
 - **Packed relay storage**. Optional per-account pages behind the existing API, with a transactional reverse conversion. Exercised locally against the legacy store and across eviction. Both live opt-in and migration remain off.
 
 - **Relay architecture study**. [Cost audit, segment and group commit experiments](relay-design.md) compare full sync with local-detail tradeoffs. The one-cent goal depends on traffic and maintenance. Only local prototypes ran.
