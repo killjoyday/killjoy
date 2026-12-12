@@ -97,6 +97,6 @@ jobs:
           $deadline = (Get-Date).AddSeconds(35)
           while ((Test-Path $exe.FullName) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
           if (Test-Path $exe.FullName) { throw 'Uninstall left Killjoy.exe installed' }
-          if (Get-ItemPropertyValue $login 'day.killjoy.app' -ErrorAction SilentlyContinue) {
+          if ((Get-Item $login).GetValueNames() -contains 'day.killjoy.app') {
             throw 'Uninstall left Killjoy in startup'
           }
