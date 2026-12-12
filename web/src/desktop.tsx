@@ -58,14 +58,19 @@ function Setup() {
   const live = connection.value === 'ok';
   const app = current.value?.activity.app;
   const committed =
-    !rules.value || rules.value.some((r) => r.rule.kind === 'block' && (!r.retired || r.retired > currentNow()));
+    !live ||
+    !rules.value ||
+    rules.value.some((r) => r.rule.kind === 'block' && (!r.retired || r.retired > currentNow()));
   useEffect(() => {
     void host.details().then(setDetails);
     let active = true;
     async function recent() {
       const end = currentNow();
-      const usage = await api.usageSummary(end - 86400000, end, 'app', true).catch(() => null);
-      if (active && usage) setApps((previous) => [...new Set([...previous, ...usage.groups.map((g) => g.key || '')])]);
+      const usage = await api
+        .usageDetail({ from: end - 86400000, to: end, device: s.device, limit: 200 })
+        .catch(() => null);
+      if (active && usage)
+        setApps((previous) => [...new Set([...previous, ...usage.intervals.map((interval) => interval.app || '')])]);
     }
     void recent();
     const timer = setInterval(recent, 5000);
@@ -73,7 +78,7 @@ function Setup() {
       active = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [s.device]);
   useEffect(() => {
     if (app) setApps((previous) => (previous.includes(app) ? previous : [app, ...previous]));
   }, [app]);
@@ -166,7 +171,7 @@ function Setup() {
         </p>
       )}
       <h2>This device</h2>
-      {(mac || details?.gnome) && (
+      {(mac || (details?.gnome && !capable())) && (
         <button
           class="button"
           onClick={async () =>
@@ -188,7 +193,7 @@ function Setup() {
         ) : (
           <>
             No account needed. <a href={href('account')}>Sign in</a> or{' '}
-            <a href={href('devices')}>pair another device</a> to share rules.
+            <a href={href('devices')}>pair with an existing device</a> to share rules.
           </>
         )}
       </p>
@@ -222,7 +227,7 @@ function Setup() {
                   setMessage('Startup removed. You can now uninstall the app. Your saved rules stay here.');
                 }
               } catch {
-                setMessage('Couldn’t remove startup. Check your login settings.');
+                setMessage('Couldn’t remove startup. Check that all blocks have ended and the service is connected.');
               }
             }}
           >

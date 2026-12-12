@@ -70,6 +70,9 @@ function service(app) {
   const marker = join(app.getPath('userData'), 'service-enabled');
   const gnome = /gnome/i.test(process.env.XDG_CURRENT_DESKTOP || '') && !!process.env.WAYLAND_DISPLAY;
   let pending, child, target;
+  // A desktop session without a runtime directory still needs a private socket.
+  if (!mac && !win && !process.env.XDG_RUNTIME_DIR && !process.env.KILLJOY_SOCKET)
+    process.env.KILLJOY_SOCKET = join(app.getPath('userData'), 'run', 'killjoy.sock');
   const status = async () => JSON.parse(await run(cli, ['--json', 'status']));
   const enabled = () => existsSync(marker);
 
@@ -129,6 +132,7 @@ function service(app) {
   async function connect(consent) {
     if (!existsSync(cli)) return 'missing';
     let live = await status().catch(() => null);
+    let started = false;
     if (mac && existsSync(helper)) {
       // The login agent can outlive its original application bundle.
       const agent = await run(helper, ['status'])
@@ -140,6 +144,7 @@ function service(app) {
         } catch {
           return 'login';
         }
+        started = true;
         live = null;
       }
       if (agent?.installed && !enabled()) await fs.writeFile(marker, '1');
@@ -155,7 +160,7 @@ function service(app) {
     }
     if (!live) {
       try {
-        await start();
+        if (!started) await start();
       } catch {
         return mac ? 'login' : 'start';
       }
@@ -199,6 +204,17 @@ function service(app) {
     permissions,
     returnTo: () => target && target.origin + '/account/return',
     async removeLogin() {
+      // Check again after the native confirmation. The window can be stale.
+      const live = await status();
+      const { rules } = JSON.parse(await run(cli, ['--json', 'rules']));
+      if (
+        !enabled() ||
+        rules.some(
+          (state) =>
+            state.unreadable || (state.rule.kind === 'block' && !(state.retired != null && state.retired <= live.now)),
+        )
+      )
+        throw Error('Check Rules before removing startup');
       if (mac) await run(helper, ['remove'], 120000);
       else await login(false);
       await fs.rm(marker, { force: true });

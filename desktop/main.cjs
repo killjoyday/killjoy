@@ -35,6 +35,7 @@ function show(screen) {
 }
 
 function openLink(value) {
+  if (!URL.canParse(value)) return;
   const url = new URL(value);
   if (['https://accounts.killjoy.day', 'https://killjoy.day'].includes(url.origin))
     shell
@@ -163,7 +164,7 @@ async function launch() {
       const { response } = await dialog.showMessageBox(win, {
         type: 'warning',
         title: 'Remove from login?',
-        message: 'Retire your rules first if you want them to end.',
+        message: 'Stop starting Killjoy when you sign in?',
         detail:
           'Removing startup can leave this device unprotected. Your rules, history and any guard restrictions stay in place. ' +
           (mac ? 'The Mac login service will stop.' : 'The service keeps running until you sign out.'),

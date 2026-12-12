@@ -122,6 +122,16 @@ async function main() {
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForTimeout(600);
     await page.screenshot({ path: join(base, 'today.png') });
+    if (!win) {
+      // CDP keyboard events skip the native Electron application menu.
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+      execFileSync('xdotool', ['key', '--clearmodifiers', 'ctrl+5'], { env });
+      await page.getByRole('heading', { name: 'Set up this computer' }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Remove from login/ }).count(), 0);
+      await page.setViewportSize({ width: 420, height: 680 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: join(base, 'narrow.png'), fullPage: true });
+    }
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
     assert.equal(status().device, device);
     console.log('Installed app connected, navigated and left the same device running');
