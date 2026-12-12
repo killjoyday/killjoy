@@ -8,7 +8,7 @@ struct Block: Codable {
     let start: Date
     let end: Date
     let apps: Set<ApplicationToken>
-    let plan: Data
+    var plan: Data
     var ruleID: String?
 
     var activity: DeviceActivityName { DeviceActivityName(name) }
@@ -21,7 +21,8 @@ struct Block: Codable {
             calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         }
         return DeviceActivitySchedule(intervalStart: components(start),
-                                      intervalEnd: components(end), repeats: false)
+                                      // Let the Rust deadline pass before the one end callback.
+                                      intervalEnd: components(end.addingTimeInterval(2)), repeats: false)
     }
 }
 
@@ -57,15 +58,23 @@ enum LocalStore {
         try JSONEncoder().encode(block).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    static func reconcile(callback: DeviceActivityName? = nil) throws -> Block? {
-        try locked { _, current in
-            guard let block = current, callback == nil || callback == block.activity else { return current }
+    static func reconcile(callback: DeviceActivityName? = nil,
+                          refresh: ((Data) throws -> Data)? = nil) throws -> Block? {
+        try locked { file, current in
+            guard var block = current, callback == nil || callback == block.activity else { return current }
             guard !block.apps.isEmpty else { throw Failure.empty }
+            if let refresh {
+                let updated = try refresh(block.plan)
+                if updated != block.plan {
+                    block.plan = updated
+                    try save(block, at: file)
+                }
+            }
             switch block.phase {
             case .active, .uncertain:
-                settings.shield.applications = block.apps
+                if settings.shield.applications != block.apps { settings.shield.applications = block.apps }
             case .ended:
-                settings.shield.applications = nil
+                if settings.shield.applications != nil { settings.shield.applications = nil }
             case .upcoming:
                 break
             }

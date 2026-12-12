@@ -69,6 +69,22 @@ impl Device {
         serde_json::to_vec(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))
     }
 
+    /// Refresh after a reboot or a relay clock correction. No device identity,
+    /// account secrets or other rules need to be shared with the monitor.
+    pub fn refresh_selection(&self, plan: Vec<u8>) -> Result<Vec<u8>, DeviceError> {
+        let mut p: Plan =
+            serde_json::from_slice(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let status = self.runtime.block_on(self.node.status())?;
+        let uptime = SystemClock::new().monotonic_ms();
+        let projected = p.anchor.saturating_add(uptime.saturating_sub(p.uptime));
+        if uptime >= p.uptime && projected.abs_diff(status.now.0) < 1000 {
+            return Ok(plan);
+        }
+        p.anchor = status.now.0;
+        p.uptime = uptime;
+        serde_json::to_vec(&p).map_err(|e| DeviceError::Invalid(e.to_string()))
+    }
+
     pub fn commit_selection(&self, plan: Vec<u8>) -> Result<String, DeviceError> {
         let plan: Plan =
             serde_json::from_slice(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))?;

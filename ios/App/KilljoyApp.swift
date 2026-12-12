@@ -28,6 +28,10 @@ struct Home: View {
 
     private var block: Block? { snapshot?.block }
     private var occupied: Bool { block.map { $0.phase != .ended } ?? false }
+    private var pairingPending: Bool {
+        if case .waiting = snapshot?.pairing { return true }
+        return false
+    }
     private var end: Date { start.addingTimeInterval(Double(minutes) * 60) }
     private var selected: Int { selection.applicationTokens.count }
 
@@ -39,7 +43,7 @@ struct Home: View {
                     Text("killjoy").font(.brand(31, bold: true)).tracking(-1.1)
                     Spacer()
                     if busy { ProgressView() }
-                    if page != .welcome && page != .status {
+                    if page != .welcome && page != .status && !(page == .pairing && pairingPending) {
                         Button("Back") { go(started ? .status : .welcome) }.underline()
                     }
                 }.padding(.bottom, 25)
@@ -71,7 +75,8 @@ struct Home: View {
         .task {
             if started { page = .status }
             await refresh()
-            if !started, case .waiting = snapshot?.pairing { page = .pairing }
+            if occupied { started = true; page = .status }
+            if case .waiting = snapshot?.pairing { page = .pairing }
         }
         .task(id: scene) {
             guard scene == .active else { return }
@@ -226,6 +231,7 @@ struct Home: View {
         Text("Only apps picked on this iPhone can be shielded here. Other rules and shared usage limits aren’t enforced on iPhone.")
             .foregroundStyle(Color.soft)
         if occupied && !approved { permission }
+        if !started { Button("Back to setup") { go(.welcome) }.underline() }
         if !occupied {
             Button("Set a rule") {
                 start = Date().addingTimeInterval(300)

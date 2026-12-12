@@ -2089,16 +2089,26 @@ fn local_selection_is_scoped_and_expires_offline() {
     let plan = device
         .prepare_selection(NOON + MINUTE, NOON + HOUR)
         .unwrap();
-    let id = device.commit_selection(plan).unwrap();
+    let id = device.commit_selection(plan.clone()).unwrap();
     let rule = device.rules(NOON).into_iter().find(|r| r.id == id).unwrap();
     assert!(!rule.in_force);
     assert!(rule.json.contains(&device.status().unwrap().device_id));
     assert!(rule.json.contains("local"));
     advance_to(&clock, NOON + MINUTE);
+    let active = device.refresh_selection(plan).unwrap();
+    assert_eq!(
+        killjoy_ffi::selection_phase(active.clone()),
+        killjoy_ffi::SelectionPhase::Active
+    );
     assert!(device.rules(NOON + MINUTE)[0].in_force);
     assert!(device
         .decide(Some(VIDEO.into()), None, NOON + MINUTE)
         .is_empty());
     advance_to(&clock, NOON + HOUR);
+    let expired = device.refresh_selection(active).unwrap();
+    assert_eq!(
+        killjoy_ffi::selection_phase(expired),
+        killjoy_ffi::SelectionPhase::Ended
+    );
     assert!(!device.rules(NOON + HOUR).iter().any(|r| r.in_force));
 }

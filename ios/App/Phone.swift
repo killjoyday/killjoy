@@ -88,7 +88,7 @@ actor Phone {
         let block: Block? = nil
         let monitored = false
         #else
-        let block = try LocalStore.reconcile()
+        let block = try LocalStore.reconcile(refresh: core.refreshSelection(plan:))
         let monitored = block.map { DeviceActivityCenter().activities.contains($0.activity) } ?? false
         #endif
         let others = core.rules(at: Date().milliseconds).filter { $0.id != block?.ruleID }
@@ -107,6 +107,7 @@ actor Phone {
     func schedule(apps: Set<ApplicationToken>, start: Date, end: Date) throws {
         guard (1...50).contains(apps.count) else { throw LocalStore.Failure.empty }
         let core = try node()
+        if case .waiting = try core.pairingState() { throw LocalStore.Failure.occupied }
         let plan = try core.prepareSelection(start: start.milliseconds, end: end.milliseconds)
         var block = Block(name: UUID().uuidString, start: start, end: end, apps: apps, plan: plan)
         let center = DeviceActivityCenter()
