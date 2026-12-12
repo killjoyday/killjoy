@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-13
+
+- **Android closed test**: The static site now has an `/android` page for joining the Google Group, opting in on Google Play and testing a first rule for at least 14 consecutive days. It uses the Killjoy face while the film awaits clearance. Checked locally in Wrangler. Not deployed.
+
 ## 2026-12-09
 
 - **Granted exits**: when an exit is ready as a rule starts blocking, the node gives its `exit_used` receipt up to one second to be stamped and take effect before sending a block directive. If the receipt still does not count, the rule blocks as before. Engine tests cover daily usage limits and `when: always`, and a node test covers the site opening and the block returning when the grant expires.
