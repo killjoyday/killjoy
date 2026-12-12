@@ -81,7 +81,7 @@ function Screen({ shell }: { shell: Shell | undefined }) {
   }
 }
 
-function Foot() {
+export function Foot() {
   const s = status.value;
   const c = connection.value;
   const live = c === 'ok';

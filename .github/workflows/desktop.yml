@@ -1,0 +1,70 @@
+name: Desktop installers
+on:
+  push:
+    branches: [apple/electron]
+  pull_request:
+    paths: ['desktop/**', 'web/**', 'crates/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RUSTFLAGS: '-C debuginfo=0'
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d
+        with:
+          version: 11
+      - name: Build dashboard and check shell
+        shell: bash
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          cd desktop
+          npm ci
+          npm test
+          mkdir native
+      - name: Build, install and exercise Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm xvfb openbox xterm xdotool
+          cargo build --locked -p killjoy-cli -p killjoyd --bin killjoy --bin killjoyd
+          cp target/debug/{killjoy,killjoyd} desktop/native/
+          cd desktop
+          npm run package -- --linux
+          sudo apt-get install -y ./dist/*.deb
+          export XDG_RUNTIME_DIR=$(mktemp -d "${RUNNER_TEMP}/kj.XXXXXX")
+          xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- node test/installed.cjs /opt/Killjoy/killjoy-desktop
+          sudo apt-get remove -y killjoy-desktop
+          test ! -e /opt/Killjoy/killjoy-desktop
+      - name: Build, install and exercise Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p killjoy-cli -p killjoy-windows --bin killjoy --bin killjoy-windows-service
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/debug/killjoy.exe,target/debug/killjoy-windows-service.exe desktop/native/
+          cd desktop
+          npm run package -- --win nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = (Get-ChildItem dist/*.exe | Select-Object -First 1).FullName
+          $result = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw 'Installation failed' }
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter Killjoy.exe | Where-Object { $_.Directory.Name -ne 'bin' } | Select-Object -First 1)
+          if (!$exe) { throw 'Installed Killjoy.exe missing' }
+          node test/installed.cjs $exe.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $remove = (Get-ChildItem $exe.Directory.FullName -Filter 'Uninstall*.exe').FullName
+          Start-Process $remove -ArgumentList '/S' -Wait
+          if (Test-Path $exe.FullName) { throw 'Uninstall failed' }
