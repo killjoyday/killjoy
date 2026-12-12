@@ -53,16 +53,17 @@ func observe() -> Never {
 
 func hide(_ pid: pid_t, _ id: String) -> Never {
     guard consoleSession(), let app = NSWorkspace.shared.frontmostApplication,
-          app.processIdentifier == pid, app.bundleIdentifier == id else { exit(1) }
+          app.processIdentifier == pid, app.bundleIdentifier == id else { exit(3) }
     guard app.activationPolicy == .regular else { exit(2) }
-    guard app.hide() else { exit(1) }
-    // A successful request is asynchronous. Confirm it before issuing a receipt.
+    // AppKit can deliver the hide even when the immediate return is false.
+    // Only the observed result counts for the receipt.
+    _ = app.hide()
     let deadline = Date().addingTimeInterval(1)
     repeat {
         RunLoop.main.run(until: Date().addingTimeInterval(0.025))
         if app.isHidden || app.isTerminated { exit(0) }
     } while Date() < deadline
-    exit(1)
+    exit(4)
 }
 
 let args = CommandLine.arguments

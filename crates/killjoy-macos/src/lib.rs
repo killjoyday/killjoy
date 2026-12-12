@@ -225,7 +225,15 @@ impl Enforcer for MacPlatform {
                 Ok(Ok(status)) if status.code() == Some(2) => {
                     Outcome::unsupported("macOS can't hide this app")
                 }
-                _ => Outcome::failed("couldn't confirm the app was hidden"),
+                Ok(Ok(status)) if status.code() == Some(3) => {
+                    Outcome::failed("the foreground process changed")
+                }
+                Ok(Ok(status)) if status.code() == Some(4) => {
+                    Outcome::failed("macOS didn't confirm the app was hidden")
+                }
+                Ok(Ok(status)) => Outcome::failed(format!("Mac helper stopped with {status}")),
+                Ok(Err(_)) => Outcome::failed("couldn't run the Mac helper"),
+                Err(_) => Outcome::failed("the Mac helper timed out"),
             }
         })
     }
