@@ -18,6 +18,9 @@ use crate::sys::ui::{Command, LockOut, UiThread};
 use crate::sys::win::{self, Hwnd};
 
 const OBSERVATION_BUFFER: usize = 64;
+/// A foreground notification can arrive before a new window is visible
+/// to the desktop window manager. The node sends one block per activation.
+const APPEAR_GRACE: Duration = Duration::from_millis(750);
 /// How long a window gets to close before it is minimised instead. Programs
 /// that ask "save changes?" never close on their own.
 const CLOSE_GRACE: Duration = Duration::from_millis(1500);
@@ -205,15 +208,15 @@ fn wait_until(grace: Duration, done: impl Fn() -> bool) -> bool {
 /// Closes or minimises every window of `app` (only the one titled `title`
 /// when given). Blocking: waits for the windows to go.
 fn block_windows(app: &str, title: Option<&str>, close: bool) -> Result<String, String> {
-    let targets: Vec<Hwnd> = win::app_windows()
-        .into_iter()
-        .filter(|&hwnd| {
+    let mut targets = Vec::new();
+    if !wait_until(APPEAR_GRACE, || {
+        targets.extend(win::app_windows().into_iter().filter(|&hwnd| {
             let facts = win::window_facts(hwnd);
             !facts.is_system_surface()
                 && plan::matches_window(&facts.app_id(), &facts.title, app, title)
-        })
-        .collect();
-    if targets.is_empty() {
+        }));
+        !targets.is_empty()
+    }) {
         return Err(format!("no window of {app} was found"));
     }
 
