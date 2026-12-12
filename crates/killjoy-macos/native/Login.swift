@@ -47,10 +47,15 @@ func manage(_ action: String) throws {
     guard let executable = Bundle.main.executableURL else { throw LoginError.unavailable }
     let daemon = executable.deletingLastPathComponent().appendingPathComponent("killjoyd")
     let settings: [String: Any] = [
-        "Label": label, "ProgramArguments": [daemon.path], "RunAtLoad": true,
+        "Label": label, "ProgramArguments": [daemon.path, "--dashboard-port", "0"], "RunAtLoad": true,
         "KeepAlive": true, "LimitLoadToSessionType": "Aqua", "Umask": 0o077,
         "ThrottleInterval": 10, "ExitTimeOut": 20
     ]
+    if action == "agent-plist" {
+        let data = try PropertyListSerialization.data(fromPropertyList: settings, format: .xml, options: 0)
+        try FileHandle.standardOutput.write(contentsOf: data)
+        return
+    }
     let installed = files.fileExists(atPath: plist.path)
     let current = (NSDictionary(contentsOf: plist)?.isEqual(to: settings) == true)
     let info = try launchctl("print", job)

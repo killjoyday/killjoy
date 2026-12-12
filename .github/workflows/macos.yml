@@ -34,4 +34,5 @@ jobs:
       - run: PROFILE=debug packaging/macos/stage.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
       - run: cargo test --locked -p killjoyd --bin killjoyd
       - run: cargo test --locked -p killjoy-macos
+      - run: packaging/macos/login-smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
       - run: packaging/macos/smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
