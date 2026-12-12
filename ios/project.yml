@@ -26,7 +26,7 @@ targetTemplates:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: day.killjoy.ios.${target_name}
         APPLICATION_EXTENSION_API_ONLY: YES
-        CODE_SIGN_ENTITLEMENTS: ScreenTime.entitlements
+        CODE_SIGN_ENTITLEMENTS: Shield.entitlements
         SKIP_INSTALL: YES
         PROVISIONING_PROFILE_SPECIFIER: $(PROFILE_${target_name})
     info:
@@ -69,6 +69,9 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
   Monitor:
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: ScreenTime.entitlements
     templates: [ScreenTime, Core]
     templateAttributes:
       point: com.apple.deviceactivity.monitor-extension
