@@ -21,6 +21,7 @@ pub use clients::{
     NamedRuleView, PairingPreviewView, ProposalAcceptedView, ProposalView, ProposedMapping,
     ProposedPlace, ProposedRule, RetireTermsView,
 };
+pub use device::selection::{selection_phase, SelectionPhase};
 pub use device::time::ClockStatusView;
 pub use device::Device;
 pub use draft::{

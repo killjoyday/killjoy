@@ -36,7 +36,7 @@ tokio-tungstenite.workspace = true
 
 # The boot-time clock, which counts suspend, for the node's estimate of the
 # relay's time (`clock.rs`).
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 rustix = { version = "1", features = ["time"] }
 
 [dev-dependencies]

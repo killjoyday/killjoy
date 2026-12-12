@@ -2081,3 +2081,24 @@ fn places_and_context_observations_enforce_and_update_views() {
         1
     );
 }
+
+#[test]
+fn local_selection_is_scoped_and_expires_offline() {
+    let (device, clock, _) = open("ios-selection");
+    assert!(device.prepare_selection(NOON, NOON + MINUTE).is_err());
+    let plan = device
+        .prepare_selection(NOON + MINUTE, NOON + HOUR)
+        .unwrap();
+    let id = device.commit_selection(plan).unwrap();
+    let rule = device.rules(NOON).into_iter().find(|r| r.id == id).unwrap();
+    assert!(!rule.in_force);
+    assert!(rule.json.contains(&device.status().unwrap().device_id));
+    assert!(rule.json.contains("local"));
+    advance_to(&clock, NOON + MINUTE);
+    assert!(device.rules(NOON + MINUTE)[0].in_force);
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + MINUTE)
+        .is_empty());
+    advance_to(&clock, NOON + HOUR);
+    assert!(!device.rules(NOON + HOUR).iter().any(|r| r.in_force));
+}

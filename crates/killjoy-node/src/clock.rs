@@ -80,7 +80,8 @@ pub trait Clock: Send + Sync + 'static {
 
 /// The operating system's clocks. On Linux and Android the monotonic clock
 /// is `CLOCK_BOOTTIME`, which counts suspend, and the boot is named by
-/// `/proc/sys/kernel/random/boot_id` where that can be read. Elsewhere the
+/// `/proc/sys/kernel/random/boot_id` where that can be read. On iOS, Darwin’s
+/// CLOCK_MONOTONIC counts sleep and has no boot ID. Elsewhere the
 /// monotonic clock is [`Instant`] counted from when this value was made,
 /// which may not count suspend, and there is no boot id: every start of the
 /// process counts from zero, so a restart there is treated like a reboot.
@@ -88,7 +89,7 @@ pub trait Clock: Send + Sync + 'static {
 /// [`Instant`]: std::time::Instant
 #[derive(Debug)]
 pub struct SystemClock {
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
     start: killjoy_sync::runtime::MonotonicInstant,
     boot: Option<String>,
 }
@@ -96,7 +97,7 @@ pub struct SystemClock {
 impl SystemClock {
     pub fn new() -> Self {
         Self {
-            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
             start: killjoy_sync::runtime::MonotonicInstant::now(),
             boot: Self::read_boot_id(),
         }
@@ -127,21 +128,29 @@ impl Clock for SystemClock {
         killjoy_platform::now_ms()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))]
     fn monotonic_ms(&self) -> i64 {
-        let t = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+        #[cfg(target_os = "ios")]
+        let id = rustix::time::ClockId::Monotonic;
+        #[cfg(not(target_os = "ios"))]
+        let id = rustix::time::ClockId::Boottime;
+        let t = rustix::time::clock_gettime(id);
         t.tv_sec
             .saturating_mul(1000)
             .saturating_add(t.tv_nsec / 1_000_000)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
     fn monotonic_ms(&self) -> i64 {
         i64::try_from(self.start.elapsed().as_millis()).unwrap_or(i64::MAX)
     }
 
     fn counts_suspend(&self) -> bool {
-        cfg!(any(target_os = "linux", target_os = "android"))
+        cfg!(any(
+            target_os = "linux",
+            target_os = "android",
+            target_os = "ios"
+        ))
     }
 
     fn boot_id(&self) -> Option<String> {
