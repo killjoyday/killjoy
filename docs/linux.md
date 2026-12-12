@@ -8,7 +8,7 @@ On a Linux desktop Killjoy is two user programs, plus an optional root-owned gua
 
 ## Install
 
-Nothing is packaged yet. Build the web dashboard first (so `killjoyd` embeds it), then build both binaries and put them on your `PATH`:
+For the graphical installer, see [Killjoy on your computer](desktop.md). The following steps are for a separate development service. Build the web dashboard first (so `killjoyd` embeds it), then build both binaries and put them on your `PATH`:
 
 ```sh
 (cd web && pnpm install --frozen-lockfile && pnpm build)

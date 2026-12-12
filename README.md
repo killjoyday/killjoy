@@ -7,6 +7,7 @@ A cross-device screen time system built around commitments you make ahead of tim
 A service on each device logs usage, evaluates your rules and enforces them. A relay on Cloudflare syncs your devices but can't read what it carries. Apps and AI agents connect through an open API.
 
 - [What it does and why](docs/spec.md)
+- [Installing the desktop preview and trying a first block](docs/desktop.md)
 - [Running it on Linux](docs/linux.md)
 - [Wire protocol](docs/protocol.md)
 - [Architecture](docs/architecture.md)
@@ -14,7 +15,7 @@ A service on each device logs usage, evaluates your rules and enforces them. A r
 
 Nothing here is released. Linux and Android come first.
 
-## Quick start on Linux
+## Linux development from source
 
 Build `killjoyd` (the service) and `killjoy` (the command), put them on your `PATH`, and run the service under systemd:
 
