@@ -55,6 +55,7 @@ svg { display: block; }
 .sad { opacity: clamp(0, calc((var(--m) - 0.6) * 3), 1); pointer-events: none; }
 .hero.is-sad .sad { pointer-events: auto; }
 .hero.is-sad .happy { pointer-events: none; }
+.hero:not(.is-sad) .cta { visibility: hidden; }
 .shout { font-family: var(--display); font-weight: 800; font-stretch: 100%; text-transform: uppercase; letter-spacing: -0.045em; line-height: 0.82;
   font-size: min(15.5vw, 19vh, 14rem); color: var(--pink); transform: rotate(-3deg); margin-bottom: calc(min(34vh, 56vw) * -0.17);
   text-shadow: 0.035em 0.035em 0 var(--night), 0.07em 0.07em 0 var(--violet); text-wrap: balance; }
@@ -152,21 +153,34 @@ svg { display: block; }
 .principles h3 { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -0.02em; line-height: 1.15; }
 .principles p { margin-top: 6px; color: var(--paper-fog); font-size: 16px; }
 
+/* The last paper section, before the notifications turn grey. */
+.assistant { background: var(--paper-2); padding-block: clamp(48px, 7vw, 90px); }
+.assistant a, .source a { font-weight: 700; text-underline-offset: 3px; }
+.chat { display: grid; gap: 16px; }
+.chat figcaption { font: 14px var(--form); text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid; padding-bottom: 10px; }
+.chat b, .chat em { display: block; font-size: 14px; color: var(--paper-fog); }
+.chat .you { background: var(--night); color: var(--paper); padding: 12px 18px; border-radius: 18px 18px 0 18px; max-width: 86%; justify-self: end; }
+.chat .you b { color: var(--sun); }
+.chat em { margin-block: 4px; }
+
 /* ---------- 5. Things it says ---------- */
 .says { background: var(--office); color: var(--office-ink); padding-block: clamp(60px, 8vw, 110px); }
-.says .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 34px 60px; align-items: start; }
-.says .sec-p { color: var(--office-fog); }
+.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 34px 60px; align-items: start; }
 .notes li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 12px; padding-block: 15px; border-bottom: 1px solid var(--office-line); }
 .notes li:first-child { border-top: 1px solid var(--office-line); }
 .notes svg { width: 22px; height: 22px; margin-top: 2px; }
 .notes .meta { font-size: 12.5px; color: var(--office-fog); }
 .notes p { grid-column: 2; font-size: 17px; line-height: 1.35; }
 .notes b { font-weight: 700; }
-@media (max-width: 780px) { .says .wrap { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 780px) { .split { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- 6. Where ---------- */
 .where { background: var(--office); color: var(--office-ink); padding-block: 0 clamp(60px, 8vw, 110px); }
 .where .inner { border-top: 2px solid var(--office-ink); padding-top: clamp(40px, 6vw, 70px); }
+.where .btn { margin-top: 20px; }
+.source { background: var(--office); color: var(--office-ink); padding-bottom: clamp(50px, 7vw, 90px); }
+.source .wrap { padding-top: clamp(40px, 6vw, 70px); border-top: 1px solid var(--office-line); }
+.source p { margin-bottom: 16px; }
 .places { margin-top: 30px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 32px; }
 .places li { padding-block: 14px; border-top: 1px solid var(--office-line); }
 .places h3 { font-family: var(--display); font-weight: 700; font-size: 20px; letter-spacing: -0.02em; }
@@ -204,8 +218,28 @@ svg { display: block; }
 }
 
 /* Additions for the real page. */
-.form .status { font-family: var(--form); font-size: 14px; line-height: 1.5; margin: 18px 0 0; color: var(--office-ink); max-width: 46ch; }
 .foot a { color: inherit; }
 
 /* ---------- Click bursts (home.js): a canvas over everything that never takes a click ---------- */
 .burst { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 20; }
+
+/* Keep both actions in reach on small phones and in landscape. */
+@media (max-width: 390px), (max-height: 640px) {
+  .hero .cta .btn { font-size: 14px; padding: 10px 12px; }
+}
+@media (max-height: 640px) and (orientation: landscape) {
+  .nav { padding-top: 6px; }
+  .stage { grid-template-columns: 30% 1fr; grid-template-rows: auto auto; align-content: center; gap: 12px; }
+  .stage .bigface { grid-area: 1 / 1 / 3; align-self: center; width: min(23vw, 45vh); height: auto; }
+  .stage .top { grid-area: 1 / 2; }
+  .stage .bot { grid-area: 2 / 2; }
+  .shout { font-size: min(10vw, 15vh); margin: 0; }
+  .flat { font-size: min(6vw, 10vh); }
+  .lede { font-size: 16px; line-height: 1.3; }
+  .sticker { display: none; }
+}
+@media (max-width: 420px), (min-width: 781px) and (max-width: 920px) {
+  .form dl { grid-template-columns: 45% 1fr; }
+  .form dd.decision { grid-column: 1 / -1; }
+  .denied { left: auto; right: 4px; }
+}

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#ffd60a" />
-    <meta name="description" content="Killjoy blocks the apps and sites you choose, at the times you choose, on your phone, your browser and your computer. It is deliberately inconvenient to turn off." />
+    <meta name="description" content="Killjoy is a free and open-source screen time blocker for your phone and computer. Block apps and sites on your schedule. It is deliberately inconvenient to turn off." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/home.css" />
@@ -38,8 +38,8 @@
         <p class="hype">Endless feeds! Autoplay! No consequences!</p>
       </div>
       <div class="bot sad">
-        <p class="lede">Killjoy is a screen time blocker for your phone, your browser and your computer. You tell it when to stop you, and it does, however you feel about that at the time.</p>
-        <div class="cta"><a class="btn" href="#get">Get Killjoy</a><a class="btn ghost" href="#excuses">Hear it out</a></div>
+        <p class="lede">Killjoy is a free and open-source screen time blocker for your phone and computer. You tell it when to stop you, and it does, however you feel about that at the time.</p>
+        <div class="cta"><a class="btn" href="#get">Get Killjoy</a><a class="btn ghost" href="https://github.com/killjoyday/killjoy">View on GitHub</a></div>
       </div>
     </div>
   </header>
@@ -52,15 +52,15 @@
 <section class="excuses" id="excuses" data-burst="night">
   <div class="wrap">
     <h2 class="sec-h">It has already heard your excuses.</h2>
-    <p class="sec-p">Every blocker works until 11 pm, when you remember where the off switch is. Killjoy was built by someone who knows exactly where you’d look.</p>
+    <p class="sec-p">The trouble with most screen time blockers is that the person responsible for administering them is also the person they’re supposed to be stopping.</p>
     <ul class="rows">
-      <li class="row"><p class="said">I’ll just use my laptop.</p><p class="reply">It is blocked there too, because one set of rules covers your phone, your browser and your computer.</p></li>
-      <li class="row"><p class="said">I’ll switch it off for tonight.</p><p class="reply">You can ask, and the rule comes off after the wait you agreed to back when you were being sensible.</p></li>
-      <li class="row"><p class="said">Five more minutes, please.</p><p class="reply">You can ask, and then you wait. A short wait in front of a blank screen answers most questions.</p></li>
-      <li class="row"><p class="said">It’s a special occasion.</p><p class="reply">That is what passes are for. You get a fixed number and can spend them however you like.</p></li>
-      <li class="row"><p class="said">Someone will let me off.</p><p class="reply">They might. You can hand the key to a person you trust, and after that it is their problem.</p></li>
-      <li class="row"><p class="said">It’s different at work.</p><p class="reply">It can be. Rules can depend on where you are, or on which Wi-Fi you’re connected to.</p></li>
-      <li class="row"><p class="said">So you’re watching everything I do.</p><p class="reply">We can’t. Your history is encrypted on your devices before it goes anywhere, so it stays between you and your conscience.</p></li>
+      <li class="row"><p class="said">I’ll just use my laptop.</p><p class="reply">It’s blocked there too.</p></li>
+      <li class="row"><p class="said">I’ll switch it off for tonight.</p><p class="reply">You can request that now. Depending on what you agreed to, it might take a few days.</p></li>
+      <li class="row"><p class="said">Five more minutes, please.</p><p class="reply">You can have a little while to think about it.</p></li>
+      <li class="row"><p class="said">It’s a special occasion.</p><p class="reply">That’s what the passes are for.</p></li>
+      <li class="row"><p class="said">Someone will let me off.</p><p class="reply">You can nominate someone on your account to make that decision for you. Choose carefully.</p></li>
+      <li class="row"><p class="said">It’s different at work.</p><p class="reply">Rules can depend on your location or the Wi-Fi network you’re connected to. On Android you’ll need the direct download for that.</p></li>
+      <li class="row"><p class="said">So you’re watching everything I do.</p><p class="reply">Your activity is encrypted on your device before it syncs. We’d prefer to keep it that way.</p></li>
     </ul>
   </div>
 </section>
@@ -69,7 +69,7 @@
 <section class="app" id="app" data-burst="paper">
   <div class="wrap">
     <h2 class="sec-h">Quiet until the door shuts.</h2>
-    <p class="sec-p">One screen for what is left today, across every limit and schedule you set. The face loses its smile as your time runs down, and when a rule kicks in, the screen tells you what is blocked, until when, and the ways out you left yourself.</p>
+    <p class="sec-p">Today shows how much time you have left. When it runs out, you’ll see which rule stopped you and when you can get back in.</p>
 
     <div class="phones">
       <div class="phone">
@@ -124,33 +124,47 @@
   </div>
 </section>
 
+<section class="assistant" data-burst="paper">
+  <div class="wrap split">
+    <div>
+      <h2 class="sec-h">You can also take it up with ChatGPT.</h2>
+      <p class="sec-p">With your permission, ChatGPT or Claude can set limits through the Killjoy connector. You can let it make an exception for a rule and decide in advance what it has to check and how long you get.</p>
+      <p class="sec-p">It checks when you ask. For this example, you’d also need to give your assistant separate access to Gmail.</p>
+      <p class="sec-p">You can <a href="/connector">connect Killjoy</a> in ChatGPT or Claude if your plan supports custom connectors, even if Killjoy isn’t listed in the directory.</p>
+    </div>
+    <figure class="chat">
+      <figcaption>Example conversation</figcaption>
+      <p class="you"><b>You</b>don’t let me use tiktok until i’ve replied to that email from the dentist</p>
+      <p><b>ChatGPT</b>Alright.</p>
+      <p class="you"><b>You</b>ok i’ve done it</p>
+      <p><b>ChatGPT</b><em>Checking Gmail…</em>You’ve saved a draft.</p>
+    </figure>
+  </div>
+</section>
+
 <!-- 5 -->
 <section class="says" data-burst="office">
-  <div class="wrap">
-    <div>
-      <h2 class="sec-h">It has things to say.</h2>
-      <p class="sec-p">Other apps throw confetti. Killjoy tells you what happened and lets you draw your own conclusions.</p>
-    </div>
+  <div class="wrap split">
+    <h2 class="sec-h">Notifications</h2>
     <ul class="notes">
       <li><svg class="face" viewBox="0 0 32 32" data-t="0.63" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 9:55 pm</span><p><b>YouTube has 5 minutes left.</b> Choose your last video carefully.</p></li>
       <li><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 4:21 pm</span><p><b>Instagram is done for today.</b> It will still be there tomorrow, unfortunately.</p></li>
       <li><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · 11:07 pm</span><p><b>reddit.com is blocked.</b> Nothing has happened there anyway.</p></li>
-      <li><svg class="face" viewBox="0 0 32 32" data-t="0.8" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · Saturday</span><p><b>You used a pass and have two left this month.</b> Hope it was worth it.</p></li>
-      <li><svg class="face" viewBox="0 0 32 32" data-t="0.3" data-disc="var(--office-ink)" data-feat="var(--office)"></svg><span class="meta">Killjoy · Sunday</span><p><b>3h 12m less than last week.</b> That is the whole report.</p></li>
     </ul>
   </div>
 </section>
 
 <!-- 6 -->
-<section class="where" data-burst="office">
+<section class="where" id="get" data-burst="office">
   <div class="wrap"><div class="inner">
-    <h2 class="sec-h">Everywhere you’d go next.</h2>
+    <h2 class="sec-h">Get Killjoy</h2>
+    <p class="sec-p">We’re looking for Android testers who can try Killjoy for at least 14 days.</p>
+    <a class="btn" href="/android">Join the Android beta</a>
     <ul class="places">
-      <li><h3>Android</h3><p>It counts your time in each app and then shuts the door.</p></li>
-      <li><h3>Chrome</h3><p>It blocks sites, and the parts of sites you can’t be trusted with.</p></li>
-      <li><h3>Windows and Linux</h3><p>For when you thought the big screen didn’t count.</p></li>
-      <li><h3>Claude and ChatGPT</h3><p>You can ask your assistant how the week went, and it will be kinder about it.</p></li>
-      <li><h3>iPhone, Mac and Firefox</h3><p>Not yet, so enjoy it while it lasts.</p></li>
+      <li><h3>Android</h3><p>Join the closed test on Google Play or <a href="https://github.com/killjoyday/killjoy/releases/tag/android-v0.2.1">download the APK</a> for place rules.</p></li>
+      <li><h3>Chrome and Firefox</h3><p><a href="https://github.com/killjoyday/killjoy/releases/tag/extension-v0.1.2">Install the extension by hand</a>. Firefox forgets it when you quit.</p></li>
+      <li><h3>Windows and Linux</h3><p>Both are in testing. You can <a href="https://github.com/killjoyday/killjoy">build from source</a>.</p></li>
+      <li><h3>iPhone and Mac</h3><p>Not yet, so enjoy it while it lasts.</p></li>
     </ul>
 
     <div class="reviews">
@@ -162,15 +176,28 @@
   </div></div>
 </section>
 
+<section class="source" data-burst="office">
+  <div class="wrap split">
+    <h2 class="sec-h">Free and open source</h2>
+    <div>
+      <p>A screen time blocker needs quite a lot of access to your devices. We think you should be able to see what it does with it.</p>
+      <p>Under the MIT licence you can inspect the code, modify it, build your own version and reuse it in other projects.</p>
+      <p>Killjoy encrypts your activity history on your device before it syncs. <a href="/privacy">Who can read it</a> depends on how you sign in and which apps you connect.</p>
+      <a href="https://github.com/killjoyday/killjoy">View source on GitHub</a>
+    </div>
+  </div>
+</section>
+
 <!-- 7 -->
-<section class="end" id="get" data-burst="office">
+<section class="end" data-burst="office">
   <div class="wrap">
     <div class="faq">
       <h2>Questions</h2>
       <dl>
         <dt>Can I turn it off?</dt><dd>Yes. Later. That is the product.</dd>
+        <dt>If it’s open source, can’t I just remove the restrictions myself?</dt><dd>Yes, although by the time you’ve cloned the repository and compiled your own version you may have lost interest in watching another video.</dd>
         <dt>Will it make me happier?</dt><dd>Not at first.</dd>
-        <dt>Can you see what I look at?</dt><dd>No. It is encrypted before it leaves your device. We would rather not know.</dd>
+        <dt>Can you see what I look at?</dt><dd>It depends on <a href="/privacy">how you keep your keys</a>. With ordinary sign-in we could, because the service holds a copy.</dd>
         <dt>What if I really need to get in?</dt><dd>Use a pass, or ask whoever you gave the key to. Plan your emergencies.</dd>
         <dt>Why is the logo sad?</dt><dd>It knows what you were about to do.</dd>
       </dl>
@@ -184,7 +211,6 @@
         <dt>Previous requests</dt><dd>Several</dd>
         <dt class="decision">Decision</dt><dd class="decision"><span class="denied"><svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--pink)" data-feat="#f1f0f4"></svg>Denied</span></dd>
       </dl>
-      <p class="status">Killjoy is not released yet. The Android app, the Chrome extension and the Windows and Linux programs are built and being tested.</p>
       <div class="cta">
         <a class="btn" href="https://app.killjoy.day">Open the web app</a>
         <a class="btn ghost" href="https://accounts.killjoy.day">Manage sign-in</a>
@@ -192,7 +218,7 @@
     </div>
     <div class="foot">
       <svg class="face" viewBox="0 0 32 32" data-t="1" data-disc="var(--office-fog)" data-feat="var(--office-2)"></svg>
-      <span>killjoy</span><span>Sorry.</span><span class="sp"></span><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://app.killjoy.day">Web app</a><a href="/connector">Connector</a><a href="mailto:privacy@killjoy.day">privacy@killjoy.day</a>
+      <span>killjoy</span><span>Sorry.</span><span class="sp"></span><a href="/privacy">Privacy</a><a href="https://github.com/killjoyday/killjoy">GitHub</a><a href="/terms">Terms</a><a href="/support">Support</a><a href="https://app.killjoy.day">Web app</a><a href="/connector">Connector</a><a href="mailto:privacy@killjoy.day">privacy@killjoy.day</a>
     </div>
   </div>
 </section>
