@@ -41,6 +41,7 @@
     }
   ],
   "vars": {
+    "PACKED_ACCOUNTS": "",
     "RL_PAIRING_PERIOD_S": "60",
     "RL_SIGNUP_PERIOD_S": "60",
     "RL_AUTH_FAIL_PERIOD_S": "60",
@@ -106,6 +107,7 @@
         }
       ],
       "vars": {
+        "PACKED_ACCOUNTS": "",
         "RL_PAIRING_PERIOD_S": "60",
         "RL_SIGNUP_PERIOD_S": "60",
         "RL_AUTH_FAIL_PERIOD_S": "60",

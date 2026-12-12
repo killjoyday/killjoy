@@ -4,6 +4,8 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
+- **Packed relay storage**. Optional per-account pages behind the existing API, with a transactional reverse conversion. Exercised locally against the legacy store and across eviction. Both live opt-in and migration remain off.
+
 - **Relay architecture study**. [Cost audit, segment and group commit experiments](relay-design.md) compare full sync with local-detail tradeoffs. The one-cent goal depends on traffic and maintenance. Only local prototypes ran.
 
 - **Sync relay cost**. Slot replacements update the existing row, new accounts store old receipts directly by id, and retries and unchanged usage avoid extra writes. Traces are sampled at 1%. [Local measurements and monthly estimates](relay-cost.md) include both account layouts. No deployment or migration.

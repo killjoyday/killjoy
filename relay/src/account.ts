@@ -3,6 +3,7 @@
 // /v1/accounts/{a}/... route. Appends, seq assignment and slot replacement run
 // inside it, so they are serialized.
 
+import { Packed } from "./packed";
 import { DurableObject } from "cloudflare:workers";
 import { b64decode, b64encode, sha256, utf8 } from "./encoding";
 import { HttpError, handleErrors, parseJsonObject, readBody } from "./http";
@@ -59,6 +60,31 @@ const MAX_BACKLOG_BYTES = 8 * 1024 * 1024;
 /** Close code: more backlog remains; subscribe again after the last event received. */
 const CLOSE_RESUME = 4008;
 
+const EVENT_SCHEMA = `
+CREATE TABLE events (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  stream TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  slot TEXT,
+  received INTEGER NOT NULL,
+  envelope TEXT NOT NULL          -- the stored envelope as JSON, including seq and received
+);
+CREATE INDEX events_by_stream ON events (stream, seq);
+CREATE UNIQUE INDEX events_by_slot ON events (stream, sender, slot) WHERE slot IS NOT NULL;
+-- Events removed by slot replacement. Kept so that re-sending one returns its
+-- original seq instead of bringing it back.
+-- Key new tables directly by id to avoid a second write for a unique
+-- index. Existing accounts keep their rowid table and use the same queries.
+CREATE TABLE replaced (
+  id TEXT PRIMARY KEY,
+  stream TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  received INTEGER NOT NULL
+) WITHOUT ROWID;
+`;
+
 const SCHEMA = `
 CREATE TABLE meta (
   account TEXT NOT NULL,
@@ -96,28 +122,7 @@ CREATE TABLE wrapped_keys (
   registered_at INTEGER NOT NULL,
   PRIMARY KEY (stream, epoch, client)
 );
-CREATE TABLE events (
-  seq INTEGER PRIMARY KEY,
-  id TEXT NOT NULL UNIQUE,
-  stream TEXT NOT NULL,
-  sender TEXT NOT NULL,
-  slot TEXT,
-  received INTEGER NOT NULL,
-  envelope TEXT NOT NULL          -- the stored envelope as JSON, including seq and received
-);
-CREATE INDEX events_by_stream ON events (stream, seq);
-CREATE UNIQUE INDEX events_by_slot ON events (stream, sender, slot) WHERE slot IS NOT NULL;
--- Events removed by slot replacement. Kept so that re-sending one returns its
--- original seq instead of bringing it back.
--- Key new tables directly by id to avoid a second write for a unique
--- index. Existing accounts keep their rowid table and use the same queries.
-CREATE TABLE replaced (
-  id TEXT PRIMARY KEY,
-  stream TEXT NOT NULL,
-  sender TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  received INTEGER NOT NULL
-) WITHOUT ROWID;
+${EVENT_SCHEMA}
 `;
 
 // Stored byte counters live in separate tables created lazily so existing
@@ -219,6 +224,7 @@ function sendEvents(ws: WebSocket, envelopes: string[]): void {
 export class Account extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
   private meta: Meta | null;
+  private packed = false;
   private readonly appendLimiter = new ClientAppendLimiter();
   /** `MAX_BACKLOG_BYTES`, as a field so a test can make it small. */
   maxBacklogBytes = MAX_BACKLOG_BYTES;
@@ -229,8 +235,40 @@ export class Account extends DurableObject<Env> {
     super(ctx, env);
     // The schema is only created when an account is, so a request for an
     // unknown account id leaves nothing behind.
-    const created = this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray();
+    const created = this.sql.exec<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta','packed_v1')",
+    ).toArray();
     this.meta = created.length > 0 ? this.sql.exec<Meta>("SELECT * FROM meta").one() : null;
+    if (created.some(r => r.name === "packed_v1")) {
+      const { seq, last_received } = new Packed(this.sql).head;
+      this.meta = { ...this.meta!, seq, last_received };
+      this.packed = true;
+    }
+  }
+
+  // Operator-only binding RPC. Never routed by the public Worker. The account
+  // must be named explicitly, including on rollback. The schema is the
+  // durable switch, so removing a name never discards packed history.
+  changeEventStore(account: string, packed: boolean): void {
+    if (!this.meta || this.meta.account !== account ||
+        !this.env.PACKED_ACCOUNTS.split(",").includes(account)) {
+      throw new Error("account not selected");
+    }
+    this.convertStore(packed);
+  }
+
+  private convertStore(packed: boolean) {
+    if (this.packed === packed) return;
+    this.ctx.storage.transactionSync(() => {
+      if (packed) {
+        Packed.migrate(this.sql, this.meta!);
+      } else {
+        for (const stmt of EVENT_SCHEMA.split(";").map(s => s.trim()).filter(Boolean)) this.sql.exec(stmt);
+        new Packed(this.sql).restoreLegacy();
+        this.ensureQuotaCounters(this.meta!.seq);
+      }
+    });
+    this.packed = packed;
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -594,6 +632,7 @@ export class Account extends DurableObject<Env> {
       );
     });
     this.meta = { account, created_at: now, seq: 0, last_received: now };
+    if (this.env.PACKED_ACCOUNTS.split(",").includes(account)) this.convertStore(true);
     return Response.json({ account, roots: [p.sign_key], created_at: now }, { status: 201 });
   }
 
@@ -766,6 +805,10 @@ export class Account extends DurableObject<Env> {
 
   /** What the client and the account have stored, as the quotas count it. */
   private storedBytes(client: string): { client_bytes: number; account_bytes: number } {
+    if (this.packed) {
+      const store = new Packed(this.sql);
+      return { client_bytes: store.head.usage[client]?.bytes ?? 0, account_bytes: store.total() };
+    }
     const account_bytes = this.ensureQuotaCounters(this.meta!.seq);
     const row = this.sql
       .exec<{ bytes: number }>("SELECT bytes FROM client_usage WHERE sender = ?", client)
@@ -835,37 +878,52 @@ export class Account extends DurableObject<Env> {
       // Nothing a block depends on lives in a revoked client's own `ext`
       // stream, so clearing it has no age floor.
       const cutoff = clearing ? Number.MAX_SAFE_INTEGER : now - limits.pruneMinAgeMs;
-      let accountBytes = this.ensureQuotaCounters(meta.seq);
-      const gone = this.sql
-        .exec<{ events: number; bytes: number }>(
-          `SELECT COUNT(*) AS events, COALESCE(SUM(LENGTH(CAST(envelope AS BLOB))), 0) AS bytes
-           FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?`,
-          p.stream,
-          p.client,
-          p.before,
-          cutoff,
-        )
-        .one();
-      if (gone.events > 0) {
-        this.sql.exec(
-          "DELETE FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?",
-          p.stream,
-          p.client,
-          p.before,
-          cutoff,
-        );
-        this.sql.exec(
-          "UPDATE client_usage SET bytes = bytes - ?, events = events - ? WHERE sender = ?",
-          gone.bytes,
-          gone.events,
-          p.client,
-        );
-        accountBytes -= gone.bytes;
-        this.sql.exec("UPDATE quota_state SET total_bytes = ? WHERE id = 1", accountBytes);
+      if (this.packed) {
+        answer = { registered_at: now, ...new Packed(this.sql).prune(p.client, p.stream, p.before, cutoff, clearing) };
+      } else {
+        let accountBytes = this.ensureQuotaCounters(meta.seq);
+        const gone = this.sql
+          .exec<{ events: number; bytes: number }>(
+            `SELECT COUNT(*) AS events, COALESCE(SUM(LENGTH(CAST(envelope AS BLOB))), 0) AS bytes
+             FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?`,
+            p.stream,
+            p.client,
+            p.before,
+            cutoff,
+          )
+          .one();
+        if (gone.events > 0) {
+          this.sql.exec(
+            "DELETE FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?",
+            p.stream,
+            p.client,
+            p.before,
+            cutoff,
+          );
+          this.sql.exec(
+            "UPDATE client_usage SET bytes = bytes - ?, events = events - ? WHERE sender = ?",
+            gone.bytes,
+            gone.events,
+            p.client,
+          );
+          accountBytes -= gone.bytes;
+          this.sql.exec("UPDATE quota_state SET total_bytes = ? WHERE id = 1", accountBytes);
+        }
+        const tombstones = clearing
+          ? this.sql.exec("DELETE FROM replaced WHERE sender = ? AND stream = ?", p.client, p.stream).rowsWritten
+          : this.sql.exec("DELETE FROM replaced WHERE sender = ? AND received <= ?", p.client, cutoff).rowsWritten;
+        const client = this.sql
+          .exec<{ bytes: number }>("SELECT bytes FROM client_usage WHERE sender = ?", p.client)
+          .toArray()[0];
+        answer = {
+          registered_at: now,
+          events: gone.events,
+          bytes: gone.bytes,
+          tombstones,
+          client_bytes: client?.bytes ?? 0,
+          account_bytes: accountBytes,
+        };
       }
-      const tombstones = clearing
-        ? this.sql.exec("DELETE FROM replaced WHERE sender = ? AND stream = ?", p.client, p.stream).rowsWritten
-        : this.sql.exec("DELETE FROM replaced WHERE sender = ? AND received <= ?", p.client, cutoff).rowsWritten;
       this.sql.exec(
         `INSERT INTO prunes (client, stream, value, registered_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (client, stream) DO UPDATE SET value = excluded.value, registered_at = excluded.registered_at`,
@@ -874,17 +932,6 @@ export class Account extends DurableObject<Env> {
         prune.value,
         now,
       );
-      const client = this.sql
-        .exec<{ bytes: number }>("SELECT bytes FROM client_usage WHERE sender = ?", p.client)
-        .toArray()[0];
-      answer = {
-        registered_at: now,
-        events: gone.events,
-        bytes: gone.bytes,
-        tombstones,
-        client_bytes: client?.bytes ?? 0,
-        account_bytes: accountBytes,
-      };
     });
     return Response.json(answer, { status: 201 });
   }
@@ -957,9 +1004,11 @@ export class Account extends DurableObject<Env> {
     const deviceShare = limits.maxAccountBytes - limitedShare;
     this.ctx.storage.transactionSync(() => {
       const now = Math.max(Date.now(), meta.last_received);
-      let accountBytes = this.ensureQuotaCounters(meta.seq);
-      let limitedBytes = this.limitedBytes();
-      const clientRow = this.sql
+      const store = this.packed ? new Packed(this.sql) : null;
+      store?.prepare(checked.map(item => item.envelope));
+      let accountBytes = store ? store.total() : this.ensureQuotaCounters(meta.seq);
+      let limitedBytes = store ? store.total(client => this.isLimited(client)) : this.limitedBytes();
+      const clientRow = store ? store.head.usage[caller.client] : this.sql
         .exec<{ bytes: number; events: number }>(
           "SELECT bytes, events FROM client_usage WHERE sender = ?",
           caller.client,
@@ -969,7 +1018,7 @@ export class Account extends DurableObject<Env> {
       let clientEvents = clientRow?.events ?? 0;
 
       for (const { envelope: e } of checked) {
-        const prior = this.sql
+        const prior = store ? store.prior(e.id) : this.sql
           .exec<{ stream: string; sender: string; seq: number; received: number }>(
             `SELECT stream, sender, seq, received FROM events WHERE id = ?
              UNION ALL SELECT stream, sender, seq, received FROM replaced WHERE id = ?`,
@@ -989,9 +1038,9 @@ export class Account extends DurableObject<Env> {
           rejected.push({ id: e.id, code: "not_found" });
           continue;
         }
-        let old: { id: string; seq: number; received: number; bytes: number } | undefined;
+        let old: { id: string; seq: number; received: number; bytes: number; replace?: () => void } | undefined;
         if (e.slot !== undefined) {
-          old = this.sql
+          old = store ? store.slot(e) : this.sql
             .exec<{ id: string; seq: number; received: number; bytes: number }>(
               `SELECT id, seq, received, LENGTH(CAST(envelope AS BLOB)) AS bytes
                FROM events WHERE stream = ? AND sender = ? AND slot = ?`,
@@ -1036,7 +1085,10 @@ export class Account extends DurableObject<Env> {
             );
           }
         }
-        if (old) {
+        if (store) {
+          old?.replace?.();
+          store.add({ ...e, seq, received: now });
+        } else if (old) {
           // The slot lookup fixed stream, sender and slot. Move that row to
           // the new sequence without a separate delete, retaining the old
           // receipt for retries, including retries later in this batch.
@@ -1067,8 +1119,8 @@ export class Account extends DurableObject<Env> {
             now,
             json,
           );
-          clientEvents += 1;
         }
+        if (!old) clientEvents += 1;
         meta.seq = seq;
         clientBytes += delta;
         accountBytes += delta;
@@ -1078,6 +1130,13 @@ export class Account extends DurableObject<Env> {
       }
       if (fresh.length === 0) return;
       meta.last_received = now;
+      if (store) {
+        store.head.seq = meta.seq;
+        store.head.last_received = now;
+        store.head.usage[caller.client] = { bytes: clientBytes, events: clientEvents };
+        store.save();
+        return;
+      }
       this.sql.exec("UPDATE meta SET seq = ?, last_received = ?", meta.seq, meta.last_received);
       // Equal-size replacements still advance both sequence watermarks.
       if (clientBytes !== clientRow?.bytes || clientEvents !== clientRow?.events) {
@@ -1099,6 +1158,7 @@ export class Account extends DurableObject<Env> {
 
   /** Selects events after `after` in the given streams (all when "*"), oldest first. */
   private eventsAfter(after: number, streams: "*" | string[], limit: number) {
+    if (this.packed) return new Packed(this.sql).after(after, streams, limit);
     return streams === "*"
       ? this.sql.exec<{ seq: number; envelope: string }>(
           "SELECT seq, envelope FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
