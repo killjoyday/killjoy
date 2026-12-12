@@ -89,5 +89,14 @@ jobs:
           $updated = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
           if ($updated.ExitCode -or !(Test-Path $exe.FullName)) { throw 'Reinstall failed' }
           $remove = (Get-ChildItem $exe.Directory.FullName -Filter 'Uninstall*.exe').FullName
-          Start-Process $remove -ArgumentList '/S' -Wait
-          if (Test-Path $exe.FullName) { throw 'Uninstall failed' }
+          $login = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (!(Get-ItemPropertyValue $login 'day.killjoy.app')) { throw 'Reinstall lost login entry' }
+          $result = Start-Process $remove -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw "Uninstaller exited with $($result.ExitCode)" }
+          # NSIS can hand off to a temporary copy outside the install directory.
+          $deadline = (Get-Date).AddSeconds(35)
+          while ((Test-Path $exe.FullName) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $exe.FullName) { throw 'Uninstall left Killjoy.exe installed' }
+          if (Get-ItemPropertyValue $login 'day.killjoy.app' -ErrorAction SilentlyContinue) {
+            throw 'Uninstall left Killjoy in startup'
+          }
