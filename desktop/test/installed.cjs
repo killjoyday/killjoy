@@ -125,6 +125,13 @@ async function main() {
         sample = launchGame(receipt);
         for (let i = 0; i < 80 && !existsSync(receipt); i++) await page.waitForTimeout(200);
         console.log('Reopened sample activated:', existsSync(receipt + '.active'), 'exit code:', sample.exitCode);
+        if (!existsSync(receipt)) {
+          const trace = await page.evaluate(async () => {
+            const { events } = await (await fetch('/v1/events?limit=30&order=desc')).json();
+            return events.map(({ type, data }) => [type, data?.app ?? data?.front?.app, data?.detail]);
+          });
+          console.log('Fixture event types, apps and outcomes', trace);
+        }
         assert.ok(existsSync(receipt), 'the reopened sample window was minimised');
         assert.equal(sample.exitCode, null);
         console.log('Rust minimised the Windows sample app');
