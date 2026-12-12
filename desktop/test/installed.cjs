@@ -1,6 +1,7 @@
 const { _electron } = require('playwright');
 const { join, resolve, dirname } = require('node:path');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { once } = require('node:events');
+const { existsSync, mkdtempSync, rmSync } = require('node:fs');
 const { execFileSync, spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
 
@@ -29,20 +30,17 @@ if (win) {
 }
 const cli = join(dirname(executablePath), 'resources/bin', win ? 'killjoy.exe' : 'killjoy');
 const status = () =>
-  JSON.parse(execFileSync(cli, ['--json', 'status'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  JSON.parse(execFileSync(cli, ['--json', 'status'], { env, timeout: 8000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
 let owned, wm, sample;
 async function closeWindow(app) {
-  // Playwright waits for Node's 'close' event (exit plus all pipe EOFs).
-  // On Windows a detached service can keep the test output handles open.
-  // Only release our readers after the actual Electron process has exited.
-  const proc = app.process();
-  if (win)
-    proc.once('exit', () => {
-      console.log('Electron process exited');
-      proc.stdout?.destroy();
-      proc.stderr?.destroy();
-    });
-  await app.close();
+  if (!win) return app.close();
+  // Playwright's close event also waits for inherited output handles.
+  // The standalone service stays alive until both launches are checked.
+  const exited = once(app.process(), 'exit', { signal: AbortSignal.timeout(15000) });
+  app.close().catch((error) => console.warn(error.message));
+  const [code] = await exited;
+  assert.equal(code, 0);
+  console.log('Electron process exited cleanly');
 }
 
 async function main() {
@@ -109,11 +107,9 @@ async function main() {
       console.log('Same device and rule after service restart');
     } else {
       if (status().capabilities.enforce.includes('block')) {
-        sample = spawn(join(base, 'SampleGame.exe'), [], { env, windowsHide: false });
-        let output = '';
-        sample.stdout.on('data', (chunk) => {
-          output += chunk;
-        });
+        const launchGame = (receipt) =>
+          spawn(join(base, 'SampleGame.exe'), [receipt], { env, stdio: 'ignore', windowsHide: false });
+        sample = launchGame(join(dir, 'initial'));
         await page.waitForFunction(() =>
           [...document.querySelectorAll('option')].some((o) => o.value === 'samplegame'),
         );
@@ -121,8 +117,11 @@ async function main() {
         await page.screenshot({ path: join(base, 'setup.png') });
         await page.getByRole('button', { name: 'Block app now' }).click();
         await page.waitForURL(/#\/rules\/r_/);
-        for (let i = 0; i < 60 && !output.includes('minimised'); i++) await page.waitForTimeout(200);
-        assert.match(output, /minimised/);
+        sample.kill();
+        const receipt = join(dir, 'reopened');
+        sample = launchGame(receipt);
+        for (let i = 0; i < 80 && !existsSync(receipt); i++) await page.waitForTimeout(200);
+        assert.ok(existsSync(receipt), 'the reopened sample window was minimised');
         assert.equal(sample.exitCode, null);
         console.log('Rust minimised the Windows sample app');
       } else {
@@ -187,11 +186,13 @@ main()
     if (win) {
       // The fixture is restricted to a fresh hosted runner. Finish the
       // detached test service before the next step replaces the installer.
-      require('node:child_process').spawnSync(join(dirname(cli), 'killjoy-windows-service.exe'), ['stop'], {
+      const stop = require('node:child_process').spawnSync(join(dirname(cli), 'killjoy-windows-service.exe'), ['stop'], {
         env,
         timeout: 10000,
         stdio: 'ignore',
       });
+      assert.equal(stop.status, 0, 'fixture service stopped');
+      console.log('Stopped the Windows fixture service');
     } else {
       wm?.kill();
       if (owned) {
