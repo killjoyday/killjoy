@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
           persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
       - name: Build the physical device archive dependencies
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal

@@ -16,6 +16,12 @@ The bindings script builds a static archive for the chosen destination and gener
 
 The simulator tests exercise the real Rust node with disposable standalone storage, rule creation, reopening, invalid intervals, redaction and the setup UI. They deliberately leave Screen Time unavailable. A passing run says nothing about Apple authorization, callbacks or actual blocking.
 
+## Validation record
+
+At [5a2df95](https://github.com/killjoyday/killjoy/actions/runs/49013515452) the arm64 simulator archive and generated Swift passed type checking. XCTest passed both node and report tests and the first-run UI test on iPhone 16, iOS 18.5. All five screenshots were inspected. The engine, node and FFI suites passed 458 tests on Linux with no failures or ignored cases. Clippy passed with warnings denied.
+
+The separate unsigned Release job compiles the device-only paths for arm64 iPhone. Even a successful device build cannot verify entitlements or enforcement. The physical checklist below is still outstanding.
+
 ## What leaves the phone
 
 - The app uses the same node, account grants, relay, encrypted outbox and rule model as Android. The relay can see connection and envelope metadata. Paired devices can read the generic rule name, interval, device and a random selection reference in the encrypted rule. Another device cannot match it. A disconnected change queues normally. Sync depends on iOS giving the app runtime. Open Killjoy again to catch up.
