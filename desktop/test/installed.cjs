@@ -31,6 +31,20 @@ const cli = join(dirname(executablePath), 'resources/bin', win ? 'killjoy.exe' :
 const status = () =>
   JSON.parse(execFileSync(cli, ['--json', 'status'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
 let owned, wm, sample;
+async function closeWindow(app) {
+  // Playwright waits for Node's 'close' event (exit plus all pipe EOFs).
+  // On Windows a detached service can keep the test output handles open.
+  // Only release our readers after the actual Electron process has exited.
+  const proc = app.process();
+  if (win)
+    proc.once('exit', () => {
+      console.log('Electron process exited');
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+    });
+  await app.close();
+}
+
 async function main() {
   if (!win) {
     wm = spawn('openbox', [], { env, stdio: 'ignore' });
@@ -53,6 +67,7 @@ async function main() {
     await page.getByText('Set up this computer').waitFor();
     const device = status().device;
     assert.ok(device);
+    console.log('Connected to the local service. Block supported:', status().capabilities.enforce.includes('block'));
     if (!win) {
       const pid = app.process().pid;
       owned = Number(execFileSync('pgrep', ['-P', String(pid), '-x', 'killjoyd'], { encoding: 'utf8' }).trim());
@@ -117,6 +132,9 @@ async function main() {
     }
     await page.locator('nav').getByRole('link', { name: 'Rules', exact: true }).click();
     await page.getByRole('heading', { name: 'Rules', exact: true }).waitFor();
+    await page.locator('nav').getByRole('link', { name: 'Account', exact: true }).click();
+    await page.getByText('Not signed in (this computer only)').waitFor();
+    assert.match(await page.evaluate(() => window.desktop.returnTo()), /^http:\/\/127\.0\.0\.1:\d+\/account\/return$/);
     await page.getByRole('link', { name: 'Today', exact: true }).click();
     await page.getByRole('heading', { name: 'Today', exact: true }).waitFor();
     await page.emulateMedia({ colorScheme: 'dark' });
@@ -140,7 +158,7 @@ async function main() {
     await page.screenshot({ path: join(base, 'failure.png') });
     throw error;
   } finally {
-    await app.close();
+    await closeWindow(app);
   }
   const before = status().device;
   const reopened = await _electron.launch({
@@ -156,7 +174,7 @@ async function main() {
     if (!win) process.kill(owned, 0);
     console.log('Reopened the installed app on the existing service');
   } finally {
-    await reopened.close();
+    await closeWindow(reopened);
   }
 }
 main()
@@ -166,7 +184,15 @@ main()
   })
   .finally(() => {
     sample?.kill();
-    if (!win) {
+    if (win) {
+      // The fixture is restricted to a fresh hosted runner. Finish the
+      // detached test service before the next step replaces the installer.
+      require('node:child_process').spawnSync(join(dirname(cli), 'killjoy-windows-service.exe'), ['stop'], {
+        env,
+        timeout: 10000,
+        stdio: 'ignore',
+      });
+    } else {
       wm?.kill();
       if (owned) {
         try {
