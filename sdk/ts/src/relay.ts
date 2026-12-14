@@ -8,7 +8,7 @@ import { KilljoyError, RelayError, isRelayErrorCode } from "./errors.ts";
 import { Envelope } from "./event.ts";
 import { ACCOUNT_ID, EVENT_ID, STREAM_ID } from "./ids.ts";
 import type { Identity } from "./keys.ts";
-import { authHeaders, signRequest, signWebSocketRequest } from "./request.ts";
+import { authHeaders, signRequest, signWebSocketRequest, type RequestAuth } from "./request.ts";
 import { type Infer, type Schema, U32_MAX, array, boolean, integer, object, pattern, string } from "./schema.ts";
 
 const time = () => integer(0, Number.MAX_SAFE_INTEGER);
@@ -204,9 +204,69 @@ interface SendOptions {
   retryRateLimit?: boolean;
 }
 
+// Owned by a RelayClient, shared with its subscription. One in-flight
+// request keeps the queue bounded. A busy or old peer uses HTTP.
+class SocketRequests {
+  #active: { prefix: string; socket: WebSocketLike } | undefined;
+  #id = 0;
+  #pending: { socket: WebSocketLike; id: number; finish: (r?: Response) => void } | undefined;
+
+  offer(account: string, socket: WebSocketLike): void {
+    this.#active = { prefix: `/v1/accounts/${account}/`, socket };
+  }
+
+  drop(socket: WebSocketLike | undefined): void {
+    if (this.#active?.socket === socket) this.#active = undefined;
+    if (this.#pending && this.#pending.socket === socket) this.#pending.finish();
+  }
+
+  result(socket: WebSocketLike, frame: Record<string, unknown>): void {
+    const pending = this.#pending;
+    if (!pending || socket !== pending.socket || frame.id !== pending.id) return;
+    const { status, body, retry_after } = frame;
+    if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599 ||
+        status === 204 || status === 205 || status === 304 ||
+        typeof body !== "string") {
+      pending.finish();
+      return;
+    }
+    const headers = new Headers();
+    if (typeof retry_after === "string" && /^\d+$/.test(retry_after)) headers.set("retry-after", retry_after);
+    pending.finish(new Response(body, { status, headers }));
+  }
+
+  call(method: string, path: string, auth: RequestAuth, bytes?: Uint8Array): Promise<Response | undefined> | undefined {
+    if (!this.#active || this.#pending || this.#id >= 0xffffffff || (bytes?.length ?? 0) > 512 * 1024) return;
+    const { prefix, socket } = this.#active;
+    if (!path.startsWith(prefix)) return;
+    const op = path.slice(prefix.length);
+    if (!(method === "POST" && op === "events") && !(method === "GET" && (op === "grants" || op === "streams"))) return;
+    const id = ++this.#id;
+    const frame = JSON.stringify({
+      t: "request", id, op, time: auth.time, signature: auth.signature, body: bytes ? fromUtf8(bytes) : "",
+    });
+    if (utf8(frame).length > 512 * 1024) return;
+    return new Promise(resolve => {
+      const finish = (response?: Response) => {
+        clearTimeout(timer);
+        this.#pending = undefined;
+        resolve(response);
+      };
+      const timer = setTimeout(() => finish(), 3000);
+      this.#pending = { socket, id, finish };
+      try {
+        socket.send(frame);
+      } catch {
+        finish();
+      }
+    });
+  }
+}
+
 export class RelayClient {
   readonly baseUrl: string;
   readonly identity: Identity;
+  readonly #requests = new SocketRequests();
   readonly #origin: string;
   readonly #basePath: string;
   readonly #fetch: FetchLike;
@@ -375,7 +435,7 @@ export class RelayClient {
    * drops and resumes after the last event it delivered.
    */
   subscribe(account: string, options: RelaySubscribeOptions): RelaySubscription {
-    return new Subscription(this, account, options, this.#webSocket);
+    return new Subscription(this, account, options, this.#webSocket, this.#requests);
   }
 
   /** The local clock, which the relay's stamps are checked against. */
@@ -431,13 +491,16 @@ export class RelayClient {
     const body = options.body === undefined ? undefined : utf8(JSON.stringify(options.body));
     const headers: Record<string, string> = {};
     if (body) headers["Content-Type"] = "application/json";
+    let socket: Promise<Response | undefined> | undefined;
     if (options.auth !== false) {
-      Object.assign(headers, authHeaders(signRequest(this.identity, method, pathAndQuery, this.now(), body)));
+      const auth = signRequest(this.identity, method, pathAndQuery, this.now(), body);
+      Object.assign(headers, authHeaders(auth));
+      socket = this.#requests.call(method, pathAndQuery, auth, body);
     }
     let response: Response;
     let bytes: Uint8Array;
     try {
-      response = await this.#fetch(this.#origin + pathAndQuery, {
+      response = (socket && await socket) ?? await this.#fetch(this.#origin + pathAndQuery, {
         method,
         headers,
         ...(body ? { body: body as Uint8Array<ArrayBuffer> } : {}),
@@ -481,6 +544,7 @@ const HelloMessage = object("Hello", { now: time(), head: seq() });
 
 class Subscription implements RelaySubscription {
   readonly #relay: RelayClient;
+  readonly #requests: SocketRequests;
   readonly #account: string;
   readonly #options: RelaySubscribeOptions;
   readonly #open: (url: string) => WebSocketLike;
@@ -495,7 +559,8 @@ class Subscription implements RelaySubscription {
   #end!: (error: KilljoyError | undefined) => void;
   readonly ended: Promise<KilljoyError | undefined>;
 
-  constructor(relay: RelayClient, account: string, options: RelaySubscribeOptions, open: (url: string) => WebSocketLike) {
+  constructor(relay: RelayClient, account: string, options: RelaySubscribeOptions, open: (url: string) => WebSocketLike, requests: SocketRequests) {
+    this.#requests = requests;
     this.#relay = relay;
     this.#account = account;
     this.#options = options;
@@ -520,6 +585,7 @@ class Subscription implements RelaySubscription {
   #stop(error: KilljoyError | undefined): void {
     if (this.#stopped) return;
     this.#stopped = true;
+    this.#requests.drop(this.#socket);
     for (const timer of this.#timers) clearTimeout(timer);
     this.#timers.clear();
     try {
@@ -572,15 +638,19 @@ class Subscription implements RelaySubscription {
     socket.addEventListener("message", (event: { data: unknown }) => {
       if (socket !== this.#socket || this.#stopped) return;
       lastHeard = Date.now();
-      let message: { t?: unknown; events?: unknown };
+      let message: Record<string, unknown>;
       try {
         message = JSON.parse(String(event.data));
       } catch {
         return;
       }
-      if (message.t === "hello") {
+      if (!message || typeof message !== "object") return;
+      if (message.t === "result") {
+        this.#requests.result(socket, message);
+      } else if (message.t === "hello") {
         try {
           const hello = HelloMessage.parse(message);
+          if (message.requests === 1) this.#requests.offer(this.#account, socket);
           greeted = true;
           this.#backoffMs = this.#initialBackoffMs;
           this.#options.onHello?.(hello);
@@ -611,6 +681,7 @@ class Subscription implements RelaySubscription {
       }
     });
     const closed = (event: { code?: number; reason?: string }) => {
+      this.#requests.drop(socket);
       if (ping) {
         clearTimeout(ping);
         this.#timers.delete(ping);
@@ -635,6 +706,7 @@ class Subscription implements RelaySubscription {
   /** Handles a lost connection: finds out whether it is worth retrying, then schedules it. */
   #dropped(socket: WebSocketLike | undefined, error: KilljoyError, greeted: boolean): void {
     if (this.#stopped || socket !== this.#socket) return;
+    this.#requests.drop(socket);
     this.#socket = undefined;
     try {
       socket?.close();

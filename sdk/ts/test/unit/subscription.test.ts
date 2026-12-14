@@ -362,3 +362,43 @@ describe("reads and appends", () => {
     expect(await sub.ended).toBeUndefined();
   });
 });
+
+test("offers are optional and a lost append reply retries the identical signed HTTP body", async () => {
+  const socket = new FakeSocket("");
+  const sent: Request[] = [];
+  const relay = new RelayClient({
+    baseUrl: "https://relay.example",
+    identity: Identity.generate(),
+    webSocket: () => socket,
+    fetch: async (url, init) => {
+      const req = new Request(url, init);
+      sent.push(req);
+      return Response.json(req.method === "GET" ? { streams: [] } : { accepted: [], rejected: [] });
+    },
+  });
+  const sub = relay.subscribe(account, { onEvents: () => {} });
+  try {
+    socket.hello();
+    await relay.listStreams(account);
+    expect(sent.length).toBe(1);
+    const message = (value: object) => socket.emit("message", { data: JSON.stringify(value) });
+    message({ t: "hello", now: Date.now(), head: 0, requests: 1 });
+    const refresh = relay.listStreams(account);
+    const frame = JSON.parse(socket.sent[0]!);
+    expect(frame).toMatchObject({ t: "request", op: "streams", body: "" });
+    message({ t: "result", id: 999, status: 0, body: "" });
+    message({ t: "result", id: frame.id, status: 200, body: '{"streams":[]}' });
+    expect(await refresh).toEqual([]);
+    expect(sent.length).toBe(1);
+    const append = relay.appendEvents(account, [envelope(1)]);
+    const pending = JSON.parse(socket.sent[1]!);
+    expect(pending.op).toBe("events");
+    sub.close();
+    await append;
+    expect(sent.length).toBe(2);
+    expect(await sent[1]!.text()).toBe(pending.body);
+    expect(sent[1]!.headers.get("killjoy-signature")).toBe(pending.signature);
+  } finally {
+    sub.close();
+  }
+});

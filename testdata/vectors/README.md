@@ -135,3 +135,7 @@ One sample of every JSON shape in `crates/killjoy-model`, so that another implem
 - `envelopes`: an envelope as the relay returns it, with `slot`, `seq` and `received`. Its body and signature are placeholders.
 
 A reader should accept every sample and write it back unchanged, and should have no field or variant that no sample uses. `sdk/ts/test/unit/model.test.ts` checks both.
+
+## socket.json
+
+The request client from `request.json` signs the three subscription operations with the ordinary HTTP signature. Decode the frame once and hash the UTF-8 body string exactly. Both Rust and the relay check this file.

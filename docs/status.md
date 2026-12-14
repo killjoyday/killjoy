@@ -20,6 +20,14 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
+- **Signed subscription requests**. The Rust and TypeScript clients can append and refresh grants and streams on a negotiated connection. HTTP remains available for older peers, larger batches and recovery. The separate relay allowlist defaults to empty. [Integrated measurements, costs and rollback](relay-rollout.md) include a year of signed synthetic traffic and both storage formats.
+
+- **Packed relay storage**. Optional per-account pages behind the existing API, with a transactional reverse conversion. Exercised locally against the legacy store and across eviction. Both live opt-in and migration remain off.
+
+- **Relay architecture study**. [Cost audit, segment and group commit experiments](relay-design.md) compare full sync with local-detail tradeoffs. The one-cent goal depends on traffic and maintenance. Only local prototypes ran.
+
+- **Sync relay cost**. Slot replacements update the existing row, new accounts store old receipts directly by id, and retries and unchanged usage avoid extra writes. Traces are sampled at 1%. [Local measurements and monthly estimates](relay-cost.md) include both account layouts. No deployment or migration.
+
 - **iPhone** ([setup and acceptance checklist](../ios/README.md)) supports standalone use or pairing and one scheduled block of locally selected apps. The SwiftUI app and Device Activity monitor share the Rust interval check. The shield extensions explain the restriction and close the blocked app. General rule enforcement, usage reporting and continuous background sync are unavailable. Physical Screen Time enforcement, signing and TestFlight remain unverified.
 
 - **Mac desktop**. `killjoyd` uses `killjoy-macos` for foreground bundle IDs, idle time and app blocks in a signed-in Mac session. A native helper asks before installing the user's login agent. The shared Electron window and `killjoy service` use that same helper. Blocks hide the app, preserving open work even when a rule requests closing. There is no device lockout or tamper resistance. See [Mac setup and verification](../packaging/macos/README.md) for packaging, capability limits and the hardware checks still needed. Distribution signing and notarisation remain outstanding.

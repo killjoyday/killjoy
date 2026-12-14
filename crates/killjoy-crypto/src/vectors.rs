@@ -994,6 +994,30 @@ fn version_1_grants() -> Value {
     v.finish(Value::Object(client_values), checks)
 }
 
+fn socket_requests() -> Value {
+    use killjoy_model::{SocketOp, SocketRequest};
+    let (client, _) = identity("request client");
+    let account: AccountId = id(AccountId::new_unchecked, "a_", "account");
+    let time = TimeMs(T0 + 60_000);
+    let frames = [
+        (1, SocketOp::Events, "POST", "events", r#"{"events":[]}"#),
+        (2, SocketOp::Grants, "GET", "grants", ""),
+        (3, SocketOp::Streams, "GET", "streams", ""),
+    ]
+    .map(|(id, op, method, route, body)| {
+        let path = format!("/v1/accounts/{account}/{route}");
+        let auth = sign_request(&client, method, &path, time, body.as_bytes());
+        SocketRequest {
+            id,
+            op,
+            time,
+            body: body.into(),
+            signature: auth.signature,
+        }
+    });
+    json!({"account": account, "client": client.client_id(), "sign_key": client.sign_key().to_b64(), "frames": frames})
+}
+
 fn request() -> Value {
     let (client, client_value) = identity("request client");
     let account: AccountId = id(AccountId::new_unchecked, "a_", "account");
@@ -2459,6 +2483,7 @@ fn all() -> Vec<(&'static str, Value)> {
         ("event.json", event()),
         ("grants.json", grants()),
         ("request.json", request()),
+        ("socket.json", socket_requests()),
         ("stream_key.json", stream_keys()),
         ("prune.json", prune()),
         ("pairing.json", pairing()),

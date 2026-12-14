@@ -164,6 +164,7 @@ The other design considered for pruning, a retention class declared on stream ke
 WebSocket subscriptions carry authentication parameters (`killjoy_client`, `killjoy_time`, `killjoy_sig`) in the URL query string. The relay avoids logging URLs in two layers:
 
 - `relay/wrangler.jsonc` sets `observability.redact_query_string: true` (stripping query strings from Cloudflare logs and traces) and `observability.logs.invocation_logs: false` (disabling automatic per-request URL invocation logs).
+- The relay samples 1% of traces to bound ingestion costs. This can miss individual failures. Error logs keep their own sampling policy.
 - `relay/src/http.ts` logs only unhandled exceptions via `redactErrorForLog`, which strips any `?query` substring before writing to `console.error`. Request handlers and rate-limit error paths never log `request.url` or query parameters.
 
 ## Deploying and rolling back
@@ -189,3 +190,15 @@ Running `pnpm exec wrangler rollback` in `relay/` is safe:
 - The kind-and-person rule stops: the older code registers a grant that changes a client's kind or person again, takes the newest valid grant as the one in force, and counts a client in the apps' share if any of its grants is an app's. Grants registered meanwhile are unchanged. Devices and the SDK still judge every client by its first grant, so a grant registered while rolled back changes nothing for them, as before this change for devices.
 - Pruning stops: the older code answers `POST /prunes` with `not_found`, which updated nodes take as a relay without pruning, and lists no `prunes`. What was already deleted stays deleted; it was only events every device had deleted itself. The `prunes` table is left as it is and is read again on redeploy.
 - If the new version is later deployed again, `ensureQuotaCounters` compares `quota_state.seq` against `meta.seq` and automatically recomputes `client_usage` and `quota_state` from `events` if any appends happened while rolled back.
+
+## Packed event storage (off by default)
+
+`PACKED_ACCOUNTS` is a comma-separated list of exact account ids. Empty by default, with no wildcard. New accounts named there start packed. Listing an existing account only authorizes an explicit internal Account binding call, `changeEventStore(account, true)`. There is no public migration route. The operator must target the matching named object. Removing a name never changes an existing object's storage format. The presence of the `packed_v1` table selects the store after eviction.
+
+The open row holds the head, last receipt time, quota counters and a bounded tail. Day, size and count boundaries seal pages by upper sequence. Slot retirement and authorized pruning can rewrite sealed pages. Pruning merges adjacent survivors under the later sequence bound when they fit. Id and slot suffixes locate candidate pages. Only an exact match counts. A retired slot keeps a receipt without its body. Quotas count the reconstructed wire envelope, including sequence and stamp. A transaction commits counters and history together before delivery. Grant, revocation, stream key, prune evidence and pairing storage are unchanged.
+
+Conversion streams both live envelopes and replaced ids in sequence order within a single synchronous storage transaction. Rollback uses the same binding with `false` while the account remains selected. It reconstructs both legacy tables and counters from **current** packed history, including subsequent appends, holes and prunes. Verify head, exact retry receipts, quota counters, signed prune records and filtered cursors before removing the name. Never run an older binary against packed objects. Reverse every conversion first. There is no parallel writer or automatic fallback to old rows. Conversions must fit one object's CPU and storage limits. Rehearse representative sizes locally before selecting any cohort. A failed conversion must be investigated before retrying.
+
+## Signed subscription requests (off by default)
+
+`SOCKET_ACCOUNTS` selects exact comma-separated account ids independently of storage. Empty disables new offers. An existing socket also checks the list for every signed call. Removing an account makes calls fall back to HTTP. See the [wire format](protocol.md#optional-signed-calls-on-a-subscription) and [local evidence and rollback procedure](relay-rollout.md).

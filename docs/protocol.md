@@ -548,6 +548,19 @@ Writes return `{ "registered_at": ms }` (account creation returns the same shape
 
 After the upgrade the relay sends `{ "t": "hello", "now": ms, "head": seq }`, then the backlog after `after`, then live events, each as `{ "t": "events", "events": [envelope] }`. The client may send `{ "t": "ping" }` and gets `{ "t": "pong", "now": ms }`. The relay uses WebSocket hibernation, so idle connections cost nothing. Events are split across messages of about 512 KiB. The relay closes the socket with code 4003 when the client no longer has a valid grant. It sends at most about 8 MiB of backlog on one connection, then closes with code 4008; the client connects again with `after` set to the last `seq` it received.
 
+#### Optional signed calls on a subscription
+
+A relay may include `"requests": 1` in `hello`. A client opts in by sending a request only on a connection with that offer. Ignore unknown hello fields. Without the offer, or on another account, use HTTP. No event, grant or key format changes.
+
+```json
+{"t":"request","id":1,"op":"events","time":1796100060000,"signature":"…","body":"{\"events\":[]}"}
+{"t":"result","id":1,"status":200,"body":"{\"accepted\":[],\"rejected\":[]}"}
+```
+
+The socket supplies the authenticated client and account. The only operations are `events` (POST), `grants` (GET) and `streams` (GET), targeting exactly `/v1/accounts/{account}/{op}` without query. Each call has a fresh HTTP request signature over the usual method, path, millisecond time and digest of the UTF-8 **contents** of the body string. GET uses an empty string. The relay repeats the HTTP freshness, grant and operation checks, including append rate and storage limits. See [signed frames](../testdata/vectors/socket.json). The unsigned positive uint32 id correlates one outstanding call per socket. Never reuse an id on that socket. A result carries the HTTP status, exact JSON response as a string and optional `retry_after` string in seconds. Apply ordinary HTTP error and stamp checks. Live events can precede the result. Only event frames advance the subscription cursor. Pings and the server clock are unchanged.
+
+Use HTTP for a busy channel or frames exceeding 512 KiB of UTF-8 including JSON escaping. Status zero asks for HTTP fallback, including when an offer is withdrawn or a result is too large. After disconnect, send failure or a missing reply (at most three seconds), retry over HTTP with the same body and event ids. The first append may have committed. Match replies to the original socket and id, discard late replies and keep ordinary errors including 429 and 507. Malformed requests can close with 1008, oversized frames with 1009, and failed authentication with 1008 after a 401 result. A 4003 revocation is terminal.
+
 ### Pairing mailbox
 
 A new device has no grant, so pairing goes through a short-lived mailbox addressed by a secret.

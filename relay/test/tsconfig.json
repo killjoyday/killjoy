@@ -1,6 +1,7 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "types": ["@cloudflare/vitest-plugin/types", "vite/client"]
   },
   "include": ["./**/*.ts", "../src/**/*.ts", "../worker-configuration.d.ts"]

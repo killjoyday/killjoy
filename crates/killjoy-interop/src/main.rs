@@ -178,7 +178,12 @@ async fn run() -> Result<()> {
 
     let root = Arc::new(Identity::generate());
     let root_client = RelayClient::new(&relay_url, root.clone())?;
-    let account = new_account_id();
+    // A local test relay can select this one synthetic account for either
+    // opt-in without changing its default for other clients.
+    let account = match std::env::var("KILLJOY_INTEROP_ACCOUNT") {
+        Ok(id) => AccountId::parse(id)?,
+        Err(_) => new_account_id(),
+    };
     let person = PersonKey::generate();
     let account_secret = AccountSecret::generate();
 
@@ -1183,6 +1188,16 @@ async fn run() -> Result<()> {
                 other => bail!("expected Hello, got {other:?}"),
             }
 
+            let mut writer = root_client
+                .subscribe(&account, head_after_append, SubscribeConfig::default())
+                .await?;
+            ensure!(matches!(
+                tokio::time::timeout(Duration::from_secs(5), writer.next()).await?,
+                Some(Ok(SubscribeMessage::Hello { .. }))
+            ));
+            ensure!(!root_client.get_grants(&account).await?.grants.is_empty());
+            ensure!(!root_client.list_streams(&account).await?.streams.is_empty());
+
             // Collect backlog (seq > 2 -> seqs 3, 4, 6, 7 = 4 events)
             let mut backlog_seqs = Vec::new();
             while backlog_seqs.len() < 4 {
@@ -1223,6 +1238,13 @@ async fn run() -> Result<()> {
                 .append_events(&account, std::slice::from_ref(&live_ev))
                 .await?;
             ensure!(acc.accepted.len() == 1 && acc.accepted[0].seq == 8);
+            ensure!(
+                root_client
+                    .append_events(&account, std::slice::from_ref(&live_ev))
+                    .await?
+                    == acc
+            );
+            drop(writer);
 
             let live_msg = tokio::time::timeout(Duration::from_secs(5), sub.next())
                 .await
@@ -1319,26 +1341,26 @@ async fn run() -> Result<()> {
                 .err()
                 .ok_or_else(|| anyhow!("expected disconnect error after revocation"))?;
             match &close_err {
-                SyncError::Disconnected(reason) if reason.contains("4003") => {}
-                other => bail!("expected Disconnected containing 4003, got {other:?}"),
+                SyncError::Relay {
+                    code: RelayErrorCode::Forbidden,
+                    status: 403,
+                    message,
+                    ..
+                } if message.contains("4003") => {}
+                other => bail!("expected Forbidden containing 4003, got {other:?}"),
             }
 
-            // ResumingSubscription notifies of the 4003 disconnect, reconnects
-            // once, hits 401 Unauthenticated, and terminates.
-            let resume_err = loop {
-                match tokio::time::timeout(Duration::from_secs(5), resuming_sub_d2.next())
-                    .await
-                    .context("timeout waiting for resuming sub to stop on revocation")?
-                    .ok_or_else(|| anyhow!("resuming sub ended without error"))?
-                {
-                    Ok(SubscribeMessage::Disconnected { .. }) => continue,
-                    Ok(other) => bail!("expected Disconnected or Unauthenticated, got {other:?}"),
-                    Err(err) => break err,
-                }
-            };
+            // A 4003 is terminal even for a resuming subscription.
+            let resume_err = tokio::time::timeout(Duration::from_secs(5), resuming_sub_d2.next())
+                .await
+                .context("timeout waiting for resuming sub to stop on revocation")?
+                .ok_or_else(|| anyhow!("resuming sub ended without error"))?
+                .err()
+                .ok_or_else(|| anyhow!("resuming subscription retried after revocation"))?;
             ensure!(
-                resume_err.relay_code() == Some(RelayErrorCode::Unauthenticated),
-                "expected Unauthenticated from resuming sub, got {resume_err:?}"
+                resume_err.relay_code() == Some(RelayErrorCode::Forbidden)
+                    && resume_err.to_string().contains("4003"),
+                "expected Forbidden from resuming sub, got {resume_err:?}"
             );
 
             // HTTP and fresh WS upgrade as revoked device2 are refused with Unauthenticated.

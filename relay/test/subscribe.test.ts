@@ -1,46 +1,10 @@
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { type Envelope, RelayClient, signEvent, signRevocation } from "./client";
+import { type Envelope, signEvent, signRevocation, createTestAccount, signPrune } from "./client";
 import type { Account } from "../src/account";
-import { BASE, addClient, fetchRelay, newAccount, newStream, rootOf, sleep } from "./helpers";
-
-type Message = { t: string; [key: string]: any };
-
-/** Opens a subscription and queues what arrives. */
-async function subscribe(client: RelayClient, account: string, after = 0) {
-  const response = await fetchRelay(
-    new Request(BASE + (await client.subscribePath(account, after)), { headers: { upgrade: "websocket" } }),
-  );
-  expect(response.status).toBe(101);
-  const ws = response.webSocket!;
-  const queue: Message[] = [];
-  const waiters: Array<(m: Message) => void> = [];
-  let closed: { code: number; reason: string } | null = null;
-  ws.addEventListener("message", (event) => {
-    const message = JSON.parse(event.data as string) as Message;
-    const waiter = waiters.shift();
-    if (waiter) waiter(message);
-    else queue.push(message);
-  });
-  ws.addEventListener("close", (event) => {
-    closed = { code: event.code, reason: event.reason };
-  });
-  ws.accept();
-  return {
-    ws,
-    next(): Promise<Message> {
-      const queued = queue.shift();
-      if (queued) return Promise.resolve(queued);
-      return new Promise((resolve, reject) => {
-        waiters.push(resolve);
-        setTimeout(() => reject(new Error("no message within 2s")), 2000);
-      });
-    },
-    pending: () => queue.length,
-    closed: () => closed,
-  };
-}
+import { BASE, SIGNUP_TOKEN, addClient, fetchRelay, newAccount, newStream, rootOf, sleep } from "./helpers";
+import { subscribe, frame, type Message } from "./socket";
 
 const ids = (m: Message) => m.events.map((e: Envelope) => e.id);
 
@@ -183,4 +147,97 @@ describe("subscribe", () => {
       expect(state.getWebSockets()).toHaveLength(0);
     });
   });
+});
+
+// Both gates are independent in the Vitest bindings. The accounts have the
+// same public API but different event storage.
+
+it.each(["a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "a_bbbbbbbbbbbbbbbbbbbbbbbbbb"])(
+  "negotiates signed requests on %s across eviction, lost replies and revocation",
+  async account => {
+    const t = await createTestAccount(BASE, fetchRelay, SIGNUP_TOKEN, account);
+    expect(t.created.status).toBe(201);
+    const stream = await newStream(t);
+    const stub = env.ACCOUNT.getByName(account);
+    const sub = await subscribe(t.client, account);
+    expect(await sub.next()).toMatchObject({ requests: 1 });
+    const peer = await addClient(t, rootOf(t), { streams: { [stream]: ["read"] } });
+    const reader = await subscribe(peer.client, account);
+    await reader.next();
+    await evictDurableObject(stub);
+    let id = 0;
+    for (const op of ["grants", "streams"] as const) {
+      sub.ws.send(JSON.stringify(await frame(t.client, account, ++id, op)));
+      const reply = await sub.next();
+      expect(reply).toMatchObject({ t: "result", id, status: 200 });
+      expect(JSON.parse(reply.body)).toEqual((await t.client.call("GET", `/v1/accounts/${account}/${op}`)).body);
+    }
+    const event = await signEvent(t.root, { stream });
+    sub.ws.send(JSON.stringify(await frame(t.client, account, ++id, "events", [event])));
+    const delivery = await reader.next();
+    expect(ids(delivery)).toEqual([event.id]);
+    expect(ids(await sub.next())).toEqual([event.id]);
+    sub.ws.close(); // pretend the ack was lost
+    const retry = await t.client.append(account, [event]);
+    expect(retry.body.accepted[0]).toEqual({ id: event.id, seq: 1, received: delivery.events[0].received });
+    const resumed = await subscribe(t.client, account, 1);
+    expect(await resumed.next()).toMatchObject({ requests: 1, head: 1 });
+    resumed.ws.send(JSON.stringify(await frame(t.client, account, 3, "events", [event])));
+    expect(JSON.parse((await resumed.next()).body)).toEqual(retry.body);
+    const forbidden = await signEvent(peer.identity, { stream });
+    reader.ws.send(JSON.stringify(await frame(peer.client, account, 4, "events", [forbidden])));
+    expect(JSON.parse((await reader.next()).body).rejected[0].code).toBe("forbidden");
+    await runInDurableObject(stub, (a: Account) => { a.limitsOverride = { maxClientBytes: 1 }; });
+    resumed.ws.send(JSON.stringify(await frame(t.client, account, 5, "events", [await signEvent(t.root, { stream })])));
+    const quota = await resumed.next();
+    expect(quota.status).toBe(507);
+    expect(JSON.parse(quota.body).error.quota).toBe("client");
+    await runInDurableObject(stub, (a: Account) => { a.limitsOverride = { appendRateEvents: 1 }; });
+    resumed.ws.send(JSON.stringify(await frame(t.client, account, 6, "events", [event])));
+    expect(await resumed.next()).toMatchObject({ status: 429, retry_after: expect.stringMatching(/^\d+$/) });
+    expect((await t.client.append(account, [event])).status).toBe(429);
+    await runInDurableObject(stub, (a: Account) => { a.limitsOverride = {}; });
+    expect((await t.client.prune(account, await signPrune(t.root, account, stream, 2))).body.events).toBe(0);
+    await t.client.revoke(account, await signRevocation(t.root, account, peer.identity.client));
+    await sleep(20);
+    expect(reader.closed()?.code).toBe(4003);
+    resumed.ws.close();
+    if (account.startsWith("a_a")) {
+      await stub.changeEventStore(account, false);
+      expect(await t.client.append(account, [event])).toEqual(retry);
+      await stub.changeEventStore(account, true);
+      expect(await t.client.append(account, [event])).toEqual(retry);
+    }
+  },
+);
+
+it("refuses stale frames and signatures for another body or client", async () => {
+  const account = "a_cccccccccccccccccccccccccc";
+  const t = await createTestAccount(BASE, fetchRelay, SIGNUP_TOKEN, account);
+  const other = await addClient(t, rootOf(t), {});
+  for (const bad of [
+    await frame(t.client, account, 1, "grants", [], Date.now() - 360000),
+    await frame(other.client, account, 1, "grants"),
+    { ...await frame(t.client, account, 1, "events"), body: '{"events":[{}]}' },
+  ]) {
+    const sub = await subscribe(t.client, account);
+    await sub.next();
+    sub.ws.send(JSON.stringify(bad));
+    expect(await sub.next()).toMatchObject({ status: 401 });
+    sub.ws.close();
+  }
+});
+
+it("keeps an unnegotiated socket read-only", async () => {
+  const t = await newAccount();
+  const stream = await newStream(t);
+  const sub = await subscribe(t.client, t.account);
+  expect(await sub.next()).not.toHaveProperty("requests");
+  const event = await signEvent(t.root, { stream });
+  sub.ws.send(JSON.stringify(await frame(t.client, t.account, 1, "events", [event])));
+  expect(await sub.next()).toMatchObject({ status: 0, id: 1 });
+  expect((await t.client.read(t.account)).body.events).toEqual([]);
+  expect((await t.client.append(t.account, [event])).body.accepted[0].seq).toBe(1);
+  expect(ids(await sub.next())).toEqual([event.id]);
+  sub.ws.close();
 });
