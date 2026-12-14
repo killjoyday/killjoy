@@ -4,6 +4,8 @@ Updated as work lands. Newest first.
 
 ## 2026-12-14
 
+- **Device releases**. Android 0.2.2 and extension 0.1.3 are available from the site as GitHub pre-releases. Google Play received version code 4 on closed Alpha through the [manual release workflow](android-play.md). Chrome received 0.1.3 for review with automatic publication enabled. Firefox remains a temporary installation.
+
 - **Sign-in and first setup** ([accounts](accounts.md)). Android and the extension explain free signup, direct pairing and local use. New accounts lead to the rule picker. The accounts page remembers the last successful method, gives email codes their own step and lets people switch accounts without losing the device request. The dashboard can start signup before installation and resume browser approval after the first device creates the synced account. No protocol changes.
 
 ## 2026-12-13

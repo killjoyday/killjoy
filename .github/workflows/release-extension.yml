@@ -1,21 +1,12 @@
-# Manual release workflow for the Killjoy browser extension.
-#
-# Never runs on push or pull_request; trigger manually from the Actions tab
-# (workflow_dispatch) when ready to upload a Chrome Web Store draft or submit
-# it for review.
-#
-# Required secrets in the `chrome-web-store` environment:
-#   - CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Developer Dashboard -> Publisher -> Settings)
-#   - CWS_EXTENSION_ID   32-character Chrome Web Store item ID
-#   - CWS_CLIENT_ID      Google OAuth2 client ID
-#   - CWS_CLIENT_SECRET  Google OAuth2 client secret
-#   - CWS_REFRESH_TOKEN  Google OAuth2 refresh token scoped to chromewebstore
-
 name: Release browser extension
 
 on:
   workflow_dispatch:
     inputs:
+      status:
+        description: Only check the Chrome Web Store status (skip build and upload)
+        type: boolean
+        default: false
       publish:
         description: Submit uploaded Chrome Web Store draft for review (leave unchecked for draft upload only)
         type: boolean
@@ -32,10 +23,10 @@ env:
   KILLJOY_RUST: "1.94.0"
 
 jobs:
-  release:
-    name: Build, package, and upload extension
+  build:
+    if: ${{ !inputs.status }}
+    name: Build and package extension
     runs-on: ubuntu-latest
-    environment: chrome-web-store
     permissions:
       contents: read
     steps:
@@ -123,15 +114,41 @@ jobs:
             extension/dist/killjoy-firefox-*.zip
           if-no-files-found: error
 
-      - name: Upload to Chrome Web Store
+  release:
+    needs: build
+    if: ${{ !cancelled() && (inputs.status || needs.build.result == 'success') }}
+    environment: chrome-web-store
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: ${{ !inputs.status }}
+        with:
+          name: killjoy-extension-packages
+          path: extension/dist
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Check or submit Killjoy
         env:
-          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
-          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
-          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
-          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
-          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: fcogpoomfjeebnebnmddbbhcmgcnokhi
+          CWS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
-          if [[ "${{ inputs.publish }}" == "true" ]]; then
+          if [[ "${{ inputs.status }}" == "true" ]]; then
+            node extension/scripts/publish-chrome.mjs --status
+          elif [[ "${{ inputs.publish }}" == "true" ]]; then
             node extension/scripts/publish-chrome.mjs --publish
           else
             node extension/scripts/publish-chrome.mjs

@@ -12,6 +12,7 @@
 // Required environment variables (never printed or logged):
 //   CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Developer Dashboard -> Publisher -> Settings)
 //   CWS_EXTENSION_ID   32-character Chrome Web Store item / extension ID
+// Supply CWS_ACCESS_TOKEN (short-lived token) or all three OAuth values below.
 //   CWS_CLIENT_ID      Google OAuth2 client ID
 //   CWS_CLIENT_SECRET  Google OAuth2 client secret
 //   CWS_REFRESH_TOKEN  Google OAuth2 refresh token scoped to chromewebstore
@@ -38,9 +39,7 @@ const CWS_API_BASE = "https://chromewebstore.googleapis.com";
 const POLL_INTERVAL_MS = 2_000;
 const POLL_TIMEOUT_MS = 120_000;
 
-const REQUIRED_ENV = [
-  "CWS_PUBLISHER_ID",
-  "CWS_EXTENSION_ID",
+const OAUTH_ENV = [
   "CWS_CLIENT_ID",
   "CWS_CLIENT_SECRET",
   "CWS_REFRESH_TOKEN",
@@ -124,7 +123,10 @@ export function formatStatusOutput(data, fallbackExtensionId = "") {
 }
 
 function readConfig(env) {
-  const missing = REQUIRED_ENV.filter((name) => !env[name] || !env[name].trim());
+  const required = ["CWS_PUBLISHER_ID", "CWS_EXTENSION_ID"];
+  const accessToken = env.CWS_ACCESS_TOKEN?.trim();
+  if (!accessToken) required.push(...OAUTH_ENV);
+  const missing = required.filter((name) => !env[name] || !env[name].trim());
   if (missing.length > 0) {
     throw new Error(
       `Missing required Chrome Web Store environment variable(s): ${missing.join(", ")}.\n` +
@@ -134,9 +136,10 @@ function readConfig(env) {
   return {
     publisherId: env.CWS_PUBLISHER_ID.trim(),
     extensionId: env.CWS_EXTENSION_ID.trim(),
-    clientId: env.CWS_CLIENT_ID.trim(),
-    clientSecret: env.CWS_CLIENT_SECRET.trim(),
-    refreshToken: env.CWS_REFRESH_TOKEN.trim(),
+    accessToken,
+    clientId: env.CWS_CLIENT_ID?.trim(),
+    clientSecret: env.CWS_CLIENT_SECRET?.trim(),
+    refreshToken: env.CWS_REFRESH_TOKEN?.trim(),
   };
 }
 
@@ -234,7 +237,7 @@ async function main() {
   const cfg = readConfig(process.env);
 
   if (status) {
-    const accessToken = await exchangeRefreshToken(cfg);
+    const accessToken = cfg.accessToken ?? await exchangeRefreshToken(cfg);
     const itemStatus = await fetchStatus(cfg, accessToken);
     console.log(formatStatusOutput(itemStatus, cfg.extensionId));
     return;
@@ -253,7 +256,7 @@ async function main() {
   console.log(
     `Uploading ${path.basename(zipPath)} (${zipBytes.length} bytes) to Chrome Web Store item ${cfg.extensionId}…`
   );
-  const accessToken = await exchangeRefreshToken(cfg);
+  const accessToken = cfg.accessToken ?? await exchangeRefreshToken(cfg);
   const uploaded = await uploadZip(cfg, accessToken, zipBytes);
   const finalUpload = await waitForUpload(cfg, accessToken, uploaded);
   console.log(

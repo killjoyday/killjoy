@@ -34,6 +34,24 @@ describe("publish-chrome.mjs CLI safety and --status", () => {
     expect(stderr).not.toContain("another-secret-never-print");
   });
 
+  it("checks status with a short-lived token without contacting OAuth or logging the token", () => {
+    const mock = `
+      globalThis.fetch = async (url, options) => {
+        if (url !== "https://chromewebstore.googleapis.com/v2/publishers/example/items/killjoy:fetchStatus"
+            || options.headers.authorization !== "Bearer test-token") throw new Error("Unexpected request");
+        return Response.json({ lastAsyncUploadState: "SUCCEEDED" });
+      };
+    `;
+    const output = execFileSync(process.execPath, [
+      "--import", "data:text/javascript," + encodeURIComponent(mock), scriptPath, "--status",
+    ], {
+      env: { CWS_ACCESS_TOKEN: "test-token", CWS_PUBLISHER_ID: "example", CWS_EXTENSION_ID: "killjoy" },
+      encoding: "utf8",
+    });
+    expect(output).toContain("SUCCEEDED");
+    expect(output).not.toContain("test-token");
+  });
+
   it("parses --status and rejects combining it with --publish or --zip", () => {
     expect(parseArgs(["--status"]).status).toBe(true);
     expect(parseArgs(["--status"]).publish).toBe(false);
