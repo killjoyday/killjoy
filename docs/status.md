@@ -28,6 +28,8 @@ Updated as work lands. Newest first.
 
 - **Sync relay cost**. Slot replacements update the existing row, new accounts store old receipts directly by id, and retries and unchanged usage avoid extra writes. Traces are sampled at 1%. [Local measurements and monthly estimates](relay-cost.md) include both account layouts. No deployment or migration.
 
+- **iPhone** ([setup and acceptance checklist](../ios/README.md)) supports standalone use or pairing and one scheduled block of locally selected apps. The SwiftUI app and Device Activity monitor share the Rust interval check. The shield extensions explain the restriction and close the blocked app. General rule enforcement, usage reporting and continuous background sync are unavailable. Physical Screen Time enforcement, signing and TestFlight remain unverified.
+
 - **Mac desktop**. `killjoyd` uses `killjoy-macos` for foreground bundle IDs, idle time and app blocks in a signed-in Mac session. A native helper asks before installing the user's login agent. The shared Electron window and `killjoy service` use that same helper. Blocks hide the app, preserving open work even when a rule requests closing. There is no device lockout or tamper resistance. See [Mac setup and verification](../packaging/macos/README.md) for packaging, capability limits and the hardware checks still needed. Distribution signing and notarisation remain outstanding.
   - [macOS 15 on Apple silicon](https://github.com/killjoyday/killjoy/actions/runs/49013555296) passed at `2a06311` with the shared Electron sources at `ee335d5`. Ten Rust tests passed. The runner loaded a disposable LaunchAgent, checked the daemon and CLI, observed the fixture’s bundle ID and idle reading, hid it under a real rule, verified the receipt and brought back the same process after retirement. The ad-hoc signed Electron app opened Rules and quit with the daemon still running. The consent dialogs, a complete idle interval, logout, sleep, updates, Intel and Developer ID distribution still need testing.
   - On the Linux builder, 193 tests passed across the API, CLI, daemon, Linux, Mac and Windows crates. One manual fixture generator was ignored. These Windows tests exercise portable code only.
@@ -180,4 +182,4 @@ Updated as work lands. Newest first.
 
 ## Not started
 
-iOS, router and DNS enforcement, payments, key recovery, a remote MCP endpoint for agents.
+Router and DNS enforcement, payments, key recovery, a remote MCP endpoint for agents.

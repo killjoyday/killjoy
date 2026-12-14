@@ -34,7 +34,7 @@
 | `killjoy-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and usage derived from devices' observed intervals, and the local API's read views (rules with their state, progress and explanation, usage, devices, events, proposals). No I/O; events come through a `History` trait. | `killjoy-model`, `killjoy-crypto`, `killjoy-engine`, `killjoy-api`, `killjoy-catalog` |
 | `killjoy-web` | The web app's account in the browser, compiled to WebAssembly: events the SDK verified and decrypted, held in memory and read through `killjoy-view`. See `docs/web-app.md`. | `killjoy-view` |
 | `killjoy-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`, serving its reads through `killjoy-view`. | all of the above except `killjoy-web` |
-| `killjoy-ffi` | UniFFI bindings over `killjoy-node` for Kotlin and, later, Swift: status, usage, rules and the rule editor's drafts, pairing, admitting apps and agents with a grant, clients' access in words, and the proposals inbox. | `killjoy-node` |
+| `killjoy-ffi` | UniFFI bindings over `killjoy-node` for Kotlin and Swift: status, usage, rules and the rule editor's drafts, pairing, admitting apps and agents with a grant, clients' access in words, and the proposals inbox. | `killjoy-node` |
 | `killjoyd` | The Linux and Mac service, serving the local API on a Unix socket. Also `killjoyd-e2e`, the end-to-end harness. See `docs/linux.md`. | `killjoy-node`, `killjoy-api`, `killjoy-linux` or `killjoy-macos` |
 | `killjoy-cli` | The `killjoy` command, a client of the local API, the MCP server (`killjoy mcp`) and `killjoy service` for the systemd unit. | `killjoy-api`, `killjoy-model` |
 
@@ -49,6 +49,7 @@
 | `sdk/ts/` | The TypeScript SDK for apps and agents. See [sdk.md](sdk.md). |
 | `packaging/` | Files for packagers, such as the systemd user unit for `killjoyd`. |
 | `plugins/killjoy/` | The plugin that lists the hosted connector in Anthropic's and OpenAI's AI app directories; OpenAI's manifest and MCP file are in `plugins/killjoy-openai/`. See [plugins.md](plugins.md). |
+| `ios/` | SwiftUI iPhone app and Screen Time extensions. Only the app opens the node. The monitor reads a local selection and evaluates its fixed interval through Rust. |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `killjoy-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |
 | `tests/` | End-to-end tests across crates and the relay. |

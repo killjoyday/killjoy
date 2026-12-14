@@ -1,0 +1,65 @@
+name: iPhone distribution
+on:
+  workflow_dispatch:
+    inputs:
+      destination:
+        description: Sign only, or also upload the build for TestFlight processing
+        required: true
+        type: choice
+        options: [archive, testflight]
+      build:
+        description: Unused positive integer build number
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency: ios-distribution
+jobs:
+  distribution:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.IOS_SIGNING_ENABLED == 'true' &&
+      (inputs.destination == 'archive' || vars.IOS_TESTFLIGHT_ENABLED == 'true')
+    environment: ${{ inputs.destination == 'testflight' && 'ios-testflight' || 'ios-signing' }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.0'
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Build the physical device archive dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          brew install xcodegen
+          ios/Scripts/bindings.sh device
+          cd ios && xcodegen generate
+      - name: Sign and verify the app and extensions
+        env:
+          BUILD_NUMBER: ${{ inputs.build }}
+          TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+          P12: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_PASSWORD }}
+          APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
+          MONITOR_PROFILE: ${{ secrets.IOS_MONITOR_PROFILE }}
+          SHIELD_PROFILE: ${{ secrets.IOS_SHIELD_PROFILE }}
+          CLOSE_PROFILE: ${{ secrets.IOS_CLOSE_PROFILE }}
+        run: ios/Scripts/sign.sh
+      - name: Upload only to App Store Connect for processing
+        if: inputs.destination == 'testflight'
+        env:
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+          KEY: ${{ secrets.ASC_PRIVATE_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          file="$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8"
+          trap 'rm -f "$file"' EXIT
+          printf %s "$KEY" | base64 -D > "$file"
+          xcrun altool --upload-app --type ios -f "$RUNNER_TEMP/export/Killjoy.ipa" \
+            --apiKey "$KEY_ID" --apiIssuer "$ISSUER"

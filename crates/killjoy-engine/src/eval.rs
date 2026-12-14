@@ -1385,13 +1385,11 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Condition::Between { from, to } => {
                 self.w.note(*from);
                 self.w.note(*to);
-                let now = self.env.now;
-                if *from <= now && now < *to {
-                    (true, Bound::Until(*to))
-                } else if now < *from {
-                    (false, Bound::Until(*from))
-                } else {
-                    (false, Bound::Never)
+                use crate::IntervalPhase::*;
+                match crate::interval_phase(*from, *to, self.env.now) {
+                    Active => (true, Bound::Until(*to)),
+                    Upcoming => (false, Bound::Until(*from)),
+                    Ended => (false, Bound::Never),
                 }
             }
             Condition::Context(context) => {

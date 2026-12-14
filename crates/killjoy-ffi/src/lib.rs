@@ -1,4 +1,4 @@
-//! UniFFI bindings over the Killjoy device node, for the Android app (and later iOS).
+//! UniFFI bindings over the Killjoy device node, for Android and iOS.
 //!
 //! [`Device`] wraps [`killjoy_node::Node`], an owned Tokio runtime and a callback
 //! bridge for the host platform's observer and enforcer (see `device.rs` and
@@ -21,6 +21,7 @@ pub use clients::{
     NamedRuleView, PairingPreviewView, ProposalAcceptedView, ProposalView, ProposedMapping,
     ProposedPlace, ProposedRule, RetireTermsView,
 };
+pub use device::selection::{selection_phase, SelectionPhase};
 pub use device::time::ClockStatusView;
 pub use device::Device;
 pub use draft::{

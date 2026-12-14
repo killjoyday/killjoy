@@ -1,0 +1,80 @@
+name: iPhone
+on:
+  push:
+    branches: [apple/ios, main]
+    paths: ['ios/**', 'crates/**', 'Cargo.*', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', 'crates/**', 'Cargo.*', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: iphone-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: '1.94.0'
+jobs:
+  bindings:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: ios/Scripts/bindings.sh simulator
+      - name: Check Swift bindings against the simulator SDK
+        run: |
+          xcrun swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+            -target arm64-apple-ios17.0-simulator -I ios/Generated \
+            -typecheck ios/Generated/killjoy_ffi.swift
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-bindings
+          path: ios/Generated
+          retention-days: 1
+  simulator:
+    needs: bindings
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/download-artifact@v8
+        with:
+          name: ios-bindings
+          path: ios/Generated
+      - run: brew install xcodegen
+      - name: Run XCTest and capture onboarding
+        run: ios/Scripts/simulator.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: iphone-tests
+          path: |
+            ios/Results.xcresult
+            ios/build/screens
+          retention-days: 7
+  iphone:
+    name: Unsigned iPhone and extensions
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: ios/Scripts/bindings.sh device
+      - run: brew install xcodegen
+      - name: Compile the physical device code paths without signing
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project Killjoy.xcodeproj -scheme Killjoy -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

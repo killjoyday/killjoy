@@ -13,6 +13,25 @@ use killjoy_model::{RuleTime, Schedule, TimeMs, Zone};
 
 use crate::EngineError;
 
+/// Phase of a one-off block. Also used by a suspended device’s monitor,
+/// which has only the fixed interval and no access to the account.
+#[derive(Debug, PartialEq, Eq)]
+pub enum IntervalPhase {
+    Upcoming,
+    Active,
+    Ended,
+}
+
+pub fn interval_phase(from: TimeMs, to: TimeMs, now: TimeMs) -> IntervalPhase {
+    if now < from {
+        IntervalPhase::Upcoming
+    } else if now < to {
+        IntervalPhase::Active
+    } else {
+        IntervalPhase::Ended
+    }
+}
+
 pub(crate) fn parse_zone(name: &str) -> Option<Tz> {
     name.parse().ok()
 }
