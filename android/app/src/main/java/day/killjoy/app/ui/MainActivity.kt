@@ -49,6 +49,7 @@ sealed interface Route {
     data object Rules : Route
     data object Settings : Route
     data object Onboarding : Route
+    data object FirstRuleSetup : Route
     data object NewRule : Route
     data object Json : Route
 
@@ -195,7 +196,7 @@ private fun Screens(nav: Nav) {
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         // Settings and the devices list explain the removal at length, so the banner would say it twice.
-        val explained = setOf(Route.Account, Route.JoinAccount, Route.Onboarding, Route.Settings, Route.Devices)
+        val explained = setOf(Route.Account, Route.JoinAccount, Route.Onboarding, Route.FirstRuleSetup, Route.Settings, Route.Devices)
         if (frame?.removed == true && nav.top !in explained && nav.top !is Route.AccountLink) {
             RemovedBanner { nav.go(Route.Account) }
         }
@@ -213,6 +214,7 @@ private fun Screens(nav: Nav) {
                         Route.Rules -> RulesScreen(nav)
                         Route.Settings -> SettingsScreen(nav)
                         Route.Onboarding -> Onboarding(nav)
+                        Route.FirstRuleSetup -> Onboarding(nav, firstRule = true)
                         Route.NewRule -> NewRuleScreen(nav)
                         Route.Json -> JsonRuleScreen(nav)
                         is Route.Editor -> RuleEditor(nav, route)

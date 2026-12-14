@@ -115,7 +115,7 @@ async function main() {
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(b.extUrl("app.html"), { waitUntil: "domcontentloaded" });
       await appPage.locator(".onboarding-wordmark", { hasText: "Killjoy" }).waitFor({ timeout: 15_000 });
-      await appPage.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+      await appPage.getByRole("button", { name: "Get started", exact: true }).waitFor();
       await capturePage(appPage, "first-run");
 
       await appPage.getByRole("button", { name: "Use on this browser only" }).click();
@@ -310,22 +310,22 @@ async function main() {
       // Sign in first on local accounts Worker so link tab goes straight to approval
       await authenticateEmailAccount(s.context, accountsUrl, "integrated@example.com");
 
-      // Drive real First run "Sign in" button
+      // Drive real First run "Get started" button
       const appPage = await s.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(s.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Sign in", exact: true }).click();
+      await appPage.getByRole("button", { name: "Get started", exact: true }).click();
 
       // The browser was signed in before the extension asked, so the accounts page asks once
       // (no check code on the same device). It then returns to /link/{id}/done#..., the
-      // background completes the link and closes the tab, and first-run lands on Today.
+      // background completes the link and closes the tab, and first-run opens the rule picker.
       const linkPage = await waitForCondition(
         () => s.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null,
         "extension to open the accounts link page",
         15_000
       );
       await linkPage.click("#link-approve-btn");
-      await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 25_000 });
+      await appPage.getByRole("heading", { name: "New rule", exact: true }).waitFor({ timeout: 25_000 });
 
       // Account screen shows signed-in status and account id inside Advanced
       await appPage.goto(s.extUrl("app.html#/account"), { waitUntil: "domcontentloaded" });
@@ -433,11 +433,11 @@ async function main() {
       });
       activeContext = p.context;
 
-      // 1. First run -> Use another device to sign in (pairing)
+      // 1. First run -> Pair with another device (pairing)
       const appPage = await p.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(p.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Use another device to sign in" }).click();
+      await appPage.getByRole("button", { name: "Pair with another device" }).click();
       await appPage.getByRole("heading", { name: "Join account" }).waitFor({ timeout: 8_000 });
       await appPage.getByLabel("Relay address").fill(relayUrl);
       await appPage.getByLabel("Device name").fill("Chromium");

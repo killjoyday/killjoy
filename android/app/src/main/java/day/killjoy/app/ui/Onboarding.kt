@@ -81,10 +81,10 @@ fun openSettings(context: Context, requirement: Requirement) {
 
 /** The first run: what Killjoy is, each permission with its reason, and the apps that must always work. */
 @Composable
-fun Onboarding(nav: Nav) {
+fun Onboarding(nav: Nav, firstRule: Boolean = false) {
     val context = LocalContext.current
     val revision by Killjoy.revision.collectAsState()
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    var step by rememberSaveable { mutableIntStateOf(if (firstRule) 1 else 0) }
     val activeAsks = remember { asks.filter { it.requirement in Requirement.available } }
     val steps = activeAsks.size + 2
     val now = rememberNow(1_000)
@@ -106,7 +106,7 @@ fun Onboarding(nav: Nav) {
             }
         }
         Setup.finish(context)
-        nav.reset(Route.Today)
+        if (firstRule) nav.reset(Route.Today, Route.NewRule) else nav.reset(Route.Today)
     }
 
     BackHandler(enabled = step > 0) { step -= 1 }
@@ -127,8 +127,8 @@ fun Onboarding(nav: Nav) {
             Page(
                 footer = {
                     // Signing in joins an existing account, or starts a new one if none exists yet.
-                    PrimaryButton("Sign in") { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) }
-                    TextAction("Use another device to sign in") { nav.go(Route.JoinAccount) }
+                    PrimaryButton("Get started") { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) }
+                    TextAction("Pair with another device") { nav.go(Route.JoinAccount) }
                     TextAction("Use on this phone only", color = colors.soft) { step = 1 }
                 },
             ) {
@@ -141,6 +141,8 @@ fun Onboarding(nav: Nav) {
                     color = colors.ink,
                 )
                 Gap(20.dp)
+                Text("Sign in or create a free account to sync rules and screen time across devices.", style = KilljoyType.body, color = colors.ink)
+                Gap(12.dp)
                 SignInPrivacyNote()
             }
         }
@@ -204,7 +206,7 @@ fun Onboarding(nav: Nav) {
             note = "Phone calls are always allowed. Choose any other apps that should stay open regardless of future rules, such as maps, banking, or family messaging.",
             apps = emptyList(),
             categories = null,
-            done = "Finish",
+            done = if (firstRule) "Make your first rule" else "Finish",
             onBack = { step -= 1 },
             onDone = { apps, _, _ -> finish(apps) },
         )
