@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Use only the disposable emulator started by this hosted Actions job.
+set -euo pipefail
+[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_ACTIONS:-}" == true ]]
+export ANDROID_SERIAL=emulator-5554 KILLJOY_ANDROID_ABIS=x86_64
+sdk=$ANDROID_HOME/cmdline-tools/latest/bin
+image='system-images;android-35;default;x86_64'
+"$sdk/sdkmanager" --install emulator "$image"
+echo no | "$sdk/avdmanager" create avd -n upgrade -k "$image"
+sudo chmod 666 /dev/kvm
+"$ANDROID_HOME/emulator/emulator" -avd upgrade -port 5554 -no-window -noaudio -no-snapshot -gpu swiftshader_indirect &
+pid=$!
+trap 'kill "$pid" || true' EXIT
+
+tag=$(gh release list --limit 100 --json tagName,isDraft | jq -er '[.[] | select(.isDraft == false) | .tagName | select(test("^android-v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0]')
+git fetch --depth=1 origin "refs/tags/$tag"
+mkdir previous
+git archive FETCH_HEAD | tar -x -C previous
+# Both APKs need the same disposable debug certificate. Never sign in CI.
+(cd previous && bash scripts/android-build-app.sh :app:assembleFullDebug -Pkilljoy.abis=x86_64)
+bash scripts/android-build-app.sh :app:assembleFullDebugAndroidTest :miniviewer:assembleDebug
+timeout 180 adb wait-for-device
+timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+apk=android/app/build/outputs/apk/full/debug/app-full-debug.apk
+adb install "previous/$apk"
+adb install android/miniviewer/build/outputs/apk/debug/miniviewer-debug.apk
+adb install -t android/app/build/outputs/apk/androidTest/full/debug/*.apk
+adb shell settings put secure enabled_accessibility_services day.killjoy/day.killjoy.app.platform.KilljoyAccessibilityService
+adb shell settings put secure accessibility_enabled 1
+for phase in seed upgrade; do
+  if [[ $phase == upgrade ]]; then adb install -r "$apk"; fi
+  timeout 90 adb shell am instrument -w -e phase "$phase" -e class day.killjoy.app.EnforcementUpgradeTest     day.killjoy.test/androidx.test.runner.AndroidJUnitRunner | tee "$phase.log"
+  grep -Fq 'OK (1 test)' "$phase.log"
+done

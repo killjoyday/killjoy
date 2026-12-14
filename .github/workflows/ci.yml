@@ -4,7 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 15 * * *'
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Include cross-device and upgrade tests
+        type: boolean
 
 # Deny all permissions by default; each job requests only what it needs.
 permissions: {}
@@ -161,7 +167,7 @@ jobs:
   rust:
     name: Rust (Linux)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -215,10 +221,17 @@ jobs:
           cargo check --target wasm32-unknown-unknown --lib -p killjoy-model -p killjoy-crypto -p killjoy-engine -p killjoy-view -p killjoy-web -p killjoy-store -p killjoy-platform -p killjoy-sync -p killjoy-node -p killjoy-extension
           cargo check --target wasm32-unknown-unknown --lib -p killjoy-api --features router
 
+      - name: Exercise the desktop dashboard against the embedded demo
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          cargo build -p killjoy-api --example dashboard-demo --features server,testing
+          pnpm --dir web exec playwright install --with-deps chromium
+          pnpm --dir web run e2e
+
   windows:
     name: Rust (Windows, experimental)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     # Experimental until the Windows platform lane lands and Unix-only
     # assumptions in killjoy-api/killjoy-cli are gated cleanly.
@@ -250,7 +263,7 @@ jobs:
   deny:
     name: cargo-deny
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.deny == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -270,7 +283,7 @@ jobs:
   relay:
     name: Relay
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.relay == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -304,7 +317,7 @@ jobs:
   accounts:
     name: Accounts service
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.accounts == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.accounts == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -351,7 +364,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_connector == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.connector == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.connector == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -440,7 +453,7 @@ jobs:
   icons:
     name: Icons
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.icons == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.icons == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -457,7 +470,7 @@ jobs:
       - name: Icon files match the drawing
         run: node scripts/icons.mjs --check
 
-      - if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
         run: tar -cf site.tar site/public
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -470,7 +483,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_web == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -514,7 +527,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_web_app == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -605,6 +618,12 @@ jobs:
         shell: bash
         run: pnpm --dir web run e2e:app --browser=webkit
 
+      - name: Run web app e2e in Firefox
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          pnpm --dir web exec playwright install --with-deps firefox
+          pnpm --dir web run e2e:app --browser=firefox
+
       - name: Package dashboard with the production relay
         run: |
           bash scripts/web-build-app.sh
@@ -621,7 +640,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_extension == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -702,12 +721,25 @@ jobs:
           path: extension/dist/*.zip
           if-no-files-found: error
 
+      - name: Standalone and paired Chromium, shared limits, missing rules, recovery and unlocks
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          for dir in sdk/ts relay accounts web; do pnpm --dir "$dir" install --frozen-lockfile; done
+          pnpm --dir sdk/ts run build
+          pnpm --dir web run build
+          cargo build -p killjoyd -p killjoy-cli
+          cargo build -p killjoy-node --example relay-proxy
+          pnpm --dir web exec playwright install --with-deps chromium
+          for suite in device integrated parity; do
+            node "extension/scripts/e2e-$suite.mjs"
+          done
+
   sdk-ts:
     name: TypeScript SDK
     needs: changes
     if: >-
       needs.changes.outputs.has_sdk_ts == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.sdk_ts == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sdk_ts == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -746,7 +778,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_android == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -791,6 +823,13 @@ jobs:
       - name: Assemble debug APKs and run unit tests
         working-directory: android
         run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
+
+      - name: Enforce a rule before and after upgrading from the previous Android tag
+        if: github.event_name == 'schedule' || inputs.nightly
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/android-upgrade.sh
 
   gate:
     name: Killjoy CI
