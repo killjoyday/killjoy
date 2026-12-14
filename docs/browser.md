@@ -251,9 +251,7 @@ The browser device holds full device keys (Ed25519 signing key, X25519 encryptio
 
 - **Update (`0.1.3`)** adds the new account setup. Submitted to Chrome for review on 2026-12-14 with automatic publishing enabled. The store archive on the GitHub pre-release `extension-v0.1.3` has SHA-256 `0be50411dc9b7da412e10ca646888dfca08f2f0822cbe1094f89174546f9153a`.
 
-For subsequent releases, bump `version` in `extension/package.json`, run `pnpm --dir extension run build:core && pnpm --dir extension run package`, and upload via the Developer Dashboard or `node extension/scripts/publish-chrome.mjs`.
-
-The manual GitHub workflow uses a separate publishing job so the build has no Google credentials. It needs `WIF_PROVIDER`, `CWS_PUBLISHER_ID` and `SERVICE_ACCOUNT` in the main-only `chrome-web-store` environment and an identity grant from the linked publisher account. Once linked, run `gh workflow run release-extension.yml --ref main -f status=true` to check the store without building or uploading. Use `-f publish=true` instead to build and submit for review. Omitting both inputs uploads a draft.
+Follow [the release workflow](releases.md#prepare-a-patch) to publish the GitHub packages and submit the same Chromium store archive for review. The main-only `chrome-web-store` environment supplies `WIF_PROVIDER`, `CWS_PUBLISHER_ID` and `SERVICE_ACCOUNT`. Run `gh workflow run release-extension.yml --ref main` with no inputs to check the store.
 
 ### Extension messaging API for screens
 

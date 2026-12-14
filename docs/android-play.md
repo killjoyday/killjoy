@@ -34,7 +34,7 @@ The difference is kept in two places:
 
 Both flavours share:
 
-- Application ID `day.killjoy`, version `0.2.2` (`versionCode = 4`), `minSdk = 28`, `targetSdk = 36`.
+- Application ID `day.killjoy`, version `0.2.3` (`versionCode = 5`), `minSdk = 28`, `targetSdk = 36`.
 - The Rust core (`libkilljoy_ffi.so`) and UniFFI Kotlin bindings.
 - In-app prominent disclosures and consent (`Disclosure.kt`) for Accessibility, Usage access, and Notification access.
 - Account deletion links in `Settings → Account`.
@@ -62,11 +62,7 @@ scripts/android-build-app.sh :app:bundlePlayRelease
 
 ### Cutting a release
 
-1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts` and commit.
-2. Build both: `scripts/android-build-app.sh :app:assembleFullRelease :app:bundlePlayRelease`.
-3. Publish the `full` APK as a GitHub pre-release tagged `android-v<version>` (the asset is named `killjoy-<version>.apk`), with its SHA-256 and the signing certificate's digest in the notes.
-4. Run `scripts/submit-play.sh "English release notes"` from the release commit. This stages the signed Play bundle in a temporary GitHub draft and dispatches `release-android.yml` on main. Check the run for the submitted version code.
-5. Run `gh workflow run release-android.yml --ref main` with no inputs to read the Alpha track in a disposable edit. Confirm the expected version, then delete the temporary draft with the command printed in step 4. If a submission times out, check the track before retrying.
+Follow [the release workflow](releases.md#prepare-a-patch) to bump the version, sign locally, publish the full APK and submit the Play bundle. Run Release status to verify Alpha before removing the signing draft.
 
 The `play-closed` GitHub environment supplies `WIF_PROVIDER` and `SERVICE_ACCOUNT`. Google trusts manual dispatches of this workflow on main in this repository. The job needs GitHub contents write access to download draft assets. It verifies the bundle SHA-256 before requesting a short-lived Google token. The signing key stays on the build machine. Play grants this identity app information and test releases for Killjoy only. The workflow targets Alpha and stops if a rollout is in progress.
 
