@@ -30,6 +30,7 @@ async function signInWithEmailInBrowser(page: import("@playwright/test").Page, b
   await page.goto("/");
   await page.fill("#signin-email", email);
   await page.click('#email-start-form button[type="submit"]');
+  await expect(page.locator("#email-status")).toBeVisible();
   await expect(page.locator("#email-status")).toContainText("10 minutes");
 
   const outboxRes = await page.request.get(`${baseURL}/__dev/outbox`);
@@ -41,7 +42,6 @@ async function signInWithEmailInBrowser(page: import("@playwright/test").Page, b
   const code = msg!.text_body.match(/\b(\d{6})\b/)![1]!;
 
   await page.fill("#verify-code", code);
-  await page.click('#email-verify-form button[type="submit"]');
   await page.waitForURL("**/account");
 }
 

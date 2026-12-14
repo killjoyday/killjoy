@@ -56,6 +56,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -167,7 +169,7 @@ fun HoldingTag(text: String, modifier: Modifier = Modifier, style: TextStyle = K
 @Composable
 fun ErrorText(text: String, modifier: Modifier = Modifier) {
     Box(
-        modifier
+        modifier.semantics { liveRegion = LiveRegionMode.Polite }
             .fillMaxWidth()
             .background(colors.pinkSoft, RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -437,7 +439,14 @@ fun AppIcon(app: String, size: Dp = 36.dp, modifier: Modifier = Modifier) {
     if (image != null) {
         Image(image, contentDescription = null, modifier = modifier.size(size))
     } else {
-        Box(modifier.size(size).background(colors.line, CircleShape))
+        Box(modifier.size(size).background(colors.line, CircleShape), contentAlignment = Alignment.Center) {
+            Text(
+                Apps.label(context, app).take(1).uppercase(),
+                style = KilljoyType.label,
+                color = colors.soft,
+                modifier = Modifier.clearAndSetSemantics {},
+            )
+        }
     }
 }
 
@@ -476,7 +485,7 @@ fun Fact(label: String, value: String, valueColor: Color = colors.soft) {
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(label, style = KilljoyType.body, color = colors.ink, modifier = Modifier.weight(1f))
-        Text(value, style = KilljoyType.number, color = valueColor, textAlign = TextAlign.End)
+        Text(value, style = KilljoyType.number, color = valueColor, textAlign = TextAlign.End, modifier = Modifier.weight(1.4f))
     }
 }
 

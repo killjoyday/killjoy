@@ -1,0 +1,45 @@
+name: Release status
+on:
+  schedule:
+    - cron: '41 20 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  chrome:
+    uses: ./.github/workflows/store.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      product: extension
+  play:
+    uses: ./.github/workflows/store.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      product: android
+  status:
+    needs: [chrome, play]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          merge-multiple: true
+          path: reports
+      - run: python3 scripts/ci/status.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY: ${{ needs.play.result }}
+          CHROME: ${{ needs.chrome.result }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: status
+          path: status.json

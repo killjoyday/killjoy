@@ -102,11 +102,11 @@ fun SettingsScreen(nav: Nav) {
                 )
                 if (accountData.hasBlocks) {
                     Gap(8.dp)
-                    Quiet("Remove active local rules before signing in.")
+                    Quiet("You can sync once all local blocks have retired.")
                 }
                 Gap(8.dp)
                 TextAction("Account") { nav.go(Route.Account) }
-                TextAction("Use another device to sign in") { nav.go(Route.JoinAccount) }
+                TextAction("Pair with another device") { nav.go(Route.JoinAccount) }
                 TextAction("Join someone else's account") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {

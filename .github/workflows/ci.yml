@@ -4,14 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 15 * * *'
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Include cross-device and upgrade tests
+        type: boolean
 
 # Deny all permissions by default; each job requests only what it needs.
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,7 +46,9 @@ jobs:
       extension: ${{ steps.filter.outputs.extension }}
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
+      upgrade: ${{ steps.filter.outputs.upgrade }}
       icons: ${{ steps.filter.outputs.icons }}
+      site: ${{ steps.filter.outputs.site }}
       has_connector: ${{ steps.present.outputs.connector }}
       has_web: ${{ steps.present.outputs.web }}
       has_web_app: ${{ steps.present.outputs.web_app }}
@@ -55,6 +63,13 @@ jobs:
           # before it, and with no credentials left behind it can't fetch
           # that commit from a private repository itself.
           fetch-depth: 0
+
+      - name: Validate workflows
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/actionlint.tar.gz" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""
 
       - name: Check optional subprojects
         id: present
@@ -94,23 +109,14 @@ jobs:
               - '.github/workflows/ci.yml'
             accounts:
               - 'accounts/**'
-              - 'sdk/ts/src/**'
+              - 'sdk/ts/**'
               - 'testdata/vectors/**'
               - '.github/workflows/ci.yml'
             connector:
               - 'connector/**'
               - 'sdk/ts/**'
               - 'relay/**'
-              - 'crates/killjoy-web/**'
-              - 'crates/killjoy-view/**'
-              - 'crates/killjoy-engine/**'
-              - 'crates/killjoy-model/**'
-              - 'crates/killjoy-catalog/**'
-              - 'crates/killjoy-crypto/**'
-              - 'crates/killjoy-api/**'
-              - 'crates/killjoy-node/**'
-              - 'crates/killjoy-cli/**'
-              - 'crates/killjoyd/**'
+              - 'crates/**'
               - 'testdata/mcp-tools.json'
               - 'scripts/web-build-core.sh'
               - 'Cargo.toml'
@@ -119,7 +125,7 @@ jobs:
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
-              - 'sdk/ts/src/**'
+              - 'sdk/ts/**'
               - '.github/workflows/ci.yml'
             web_app:
               - 'web/**'
@@ -133,17 +139,9 @@ jobs:
               - '.github/workflows/ci.yml'
             extension:
               - 'extension/**'
-              - 'crates/killjoy-extension/**'
-              - 'crates/killjoy-node/**'
-              - 'crates/killjoy-store/**'
-              - 'crates/killjoy-sync/**'
-              - 'crates/killjoy-api/**'
-              - 'crates/killjoy-platform/**'
-              - 'crates/killjoy-view/**'
-              - 'crates/killjoy-engine/**'
-              - 'crates/killjoy-model/**'
-              - 'crates/killjoy-crypto/**'
-              - 'crates/killjoy-catalog/**'
+              - 'crates/**'
+              - 'web/src/**'
+              - 'sdk/ts/**'
               - 'scripts/extension-build-core.sh'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -153,17 +151,27 @@ jobs:
               - 'sdk/ts/**'
               - 'testdata/vectors/**'
               - '.github/workflows/ci.yml'
+            upgrade:
+              - 'scripts/ci/android-upgrade.sh'
+              - 'android/app/src/androidTest/**'
+              - 'android/miniviewer/**'
             android:
               - 'android/**'
-              - 'crates/killjoy-ffi/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - 'scripts/android-build-*.sh'
+              - 'scripts/ci/android-upgrade.sh'
               - '.github/workflows/ci.yml'
+            site:
+              - 'site/**'
             icons:
               - 'scripts/icons.mjs'
               - 'design/icons/**'
               - 'android/app/src/main/res/drawable/**'
               - 'web/app/public/**'
-              - 'site/public/**'
+              - 'site/**'
               - 'web/index.html'
               - 'web/src/mark.gen.tsx'
               - 'extension/src/ui/**'
@@ -172,7 +180,7 @@ jobs:
   rust:
     name: Rust (Linux)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -226,10 +234,17 @@ jobs:
           cargo check --target wasm32-unknown-unknown --lib -p killjoy-model -p killjoy-crypto -p killjoy-engine -p killjoy-view -p killjoy-web -p killjoy-store -p killjoy-platform -p killjoy-sync -p killjoy-node -p killjoy-extension
           cargo check --target wasm32-unknown-unknown --lib -p killjoy-api --features router
 
+      - name: Exercise the desktop dashboard against the embedded demo
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          cargo build -p killjoy-api --example dashboard-demo --features server,testing
+          pnpm --dir web exec playwright install --with-deps chromium
+          pnpm --dir web run e2e
+
   windows:
     name: Rust (Windows, experimental)
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     # Experimental until the Windows platform lane lands and Unix-only
     # assumptions in killjoy-api/killjoy-cli are gated cleanly.
@@ -261,7 +276,7 @@ jobs:
   deny:
     name: cargo-deny
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.deny == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -281,7 +296,7 @@ jobs:
   relay:
     name: Relay
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.relay == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -315,7 +330,7 @@ jobs:
   accounts:
     name: Accounts service
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.accounts == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.accounts == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -362,7 +377,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_connector == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.connector == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.connector == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -442,10 +457,16 @@ jobs:
         shell: bash
         run: pnpm --dir connector run test:e2e
 
+      - run: tar -cf connector.tar web/src/core/generated
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connector
+          path: connector.tar
+
   icons:
     name: Icons
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.icons == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.icons == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -462,12 +483,20 @@ jobs:
       - name: Icon files match the drawing
         run: node scripts/icons.mjs --check
 
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
+        run: tar -cf site.tar site/public
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: site
+          path: site.tar
+          if-no-files-found: ignore
+
   web:
     name: Web dashboard
     needs: changes
     if: >-
       needs.changes.outputs.has_web == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -511,7 +540,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_web_app == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -602,12 +631,29 @@ jobs:
         shell: bash
         run: pnpm --dir web run e2e:app --browser=webkit
 
+      - name: Run web app e2e in Firefox
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          pnpm --dir web exec playwright install --with-deps firefox
+          pnpm --dir web run e2e:app --browser=firefox
+
+      - name: Package dashboard with the production relay
+        run: |
+          bash scripts/web-build-app.sh
+          grep -Fx "commit: $GITHUB_SHA" web/build-app/build.txt
+          tar -C web/build-app -cf dashboard.tar .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard
+          path: dashboard.tar
+          if-no-files-found: error
+
   extension:
     name: Browser extension
     needs: changes
     if: >-
       needs.changes.outputs.has_extension == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -646,6 +692,7 @@ jobs:
           echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
           "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
 
+      - run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build extension WebAssembly core
         shell: bash
         run: bash scripts/extension-build-core.sh
@@ -680,12 +727,32 @@ jobs:
         working-directory: extension
         run: pnpm run --if-present lint:firefox
 
+      - run: pnpm --dir extension run package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: extension
+          path: extension/dist/*.zip
+          if-no-files-found: error
+
+      - name: Standalone and paired Chromium, shared limits, missing rules, recovery and unlocks
+        if: github.event_name == 'schedule' || inputs.nightly
+        run: |
+          for dir in sdk/ts relay accounts web; do pnpm --dir "$dir" install --frozen-lockfile; done
+          pnpm --dir sdk/ts run build
+          pnpm --dir web run build
+          cargo build -p killjoyd -p killjoy-cli
+          cargo build -p killjoy-node --example relay-proxy
+          pnpm --dir web exec playwright install --with-deps chromium
+          for suite in device integrated parity; do
+            node "extension/scripts/e2e-$suite.mjs"
+          done
+
   sdk-ts:
     name: TypeScript SDK
     needs: changes
     if: >-
       needs.changes.outputs.has_sdk_ts == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.sdk_ts == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.sdk_ts == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -724,7 +791,7 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.has_android == 'true' &&
-      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true')
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -766,10 +833,34 @@ jobs:
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk_root/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
-      - name: Build Rust core for Android
-        shell: bash
-        run: bash scripts/android-build-core.sh
-
       - name: Assemble debug APKs and run unit tests
         working-directory: android
-        run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
+        env:
+          # Both flavours exercise the same JNI code. Cover both architectures
+          # on main and use just the emulator ABI on PRs and in upgrade tests.
+          KILLJOY_ANDROID_ABIS: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule' || inputs.nightly) && 'x86_64' || 'arm64-v8a x86_64' }}
+        run: |
+          ./gradlew "-Pkilljoy.abis=${KILLJOY_ANDROID_ABIS// /,}" :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
+
+      - name: Enforce a rule before and after upgrading from the previous Android tag
+        if: github.event_name == 'schedule' || inputs.nightly || (github.event_name == 'pull_request' && needs.changes.outputs.upgrade == 'true')
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/android-upgrade.sh
+
+  gate:
+    name: Killjoy CI
+    needs: [changes, rust, windows, deny, relay, accounts, connector, icons, web, web-app, extension, sdk-ts, android]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/ci
+      - run: python3 scripts/ci/gate.py
+        env:
+          JOBS: ${{ toJSON(needs) }}

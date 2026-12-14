@@ -418,7 +418,7 @@ async function main() {
     // 5. First run (1280x800)
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /^Sign in$/ }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /^Get started$/ }).waitFor({ state: "visible" });
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: path.join(storeDir, "05-first-run.png") });
     console.log("Wrote design/extension/store/05-first-run.png (1280x800)");

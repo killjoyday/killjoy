@@ -6,6 +6,7 @@ import { ApiError } from "../../web/src/api/client";
 import type { AccountLinkState, PairingState } from "../../web/src/api/types";
 import { duration } from "../../web/src/lib/format";
 import { Mark } from "../../web/src/mark.gen";
+import { SignInPrivacy } from "../../web/src/ui/SignInPrivacy";
 import { Field } from "../../web/src/ui/common";
 import {
   defaultBrowserDeviceName,
@@ -15,7 +16,6 @@ import {
 } from "./ext-api";
 
 const DEFAULT_RELAY = "https://relay.killjoy.day";
-const PRIVACY_URL = "https://killjoy.day/privacy";
 
 type Step = "welcome" | "sign-in" | "pair" | "create" | "standalone";
 
@@ -48,27 +48,6 @@ function relayHost(url: string): string {
   }
 }
 
-function SignInPrivacyNote() {
-  return (
-    <div style={{ marginTop: "16px" }}>
-      <p class="small muted">
-        Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
-      </p>
-      <details style={{ marginTop: "6px" }}>
-        <summary class="small muted">How this works</summary>
-        <p class="small muted" style={{ marginTop: "6px" }}>
-          Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. After
-          signing in, you can lock your account with a passkey so Killjoy can’t read it, or pair devices directly
-          instead.{" "}
-          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
-            Privacy
-          </a>
-        </p>
-      </details>
-    </div>
-  );
-}
-
 export function FirstRun({
   api,
   onComplete,
@@ -76,7 +55,7 @@ export function FirstRun({
 }: {
   api: ExtensionApi;
   /** Called once the browser has signed in, paired, or chosen standalone mode. */
-  onComplete: (route: "today" | "devices") => void;
+  onComplete: (route: "today" | "devices" | "rules/new") => void;
   /** Provided when reopened from Settings so the user can return cleanly. */
   onCancel?: () => void;
 }) {
@@ -147,7 +126,9 @@ export function FirstRun({
         <p class="sentence-lead">
           You tell it when to stop you, and it does, however you feel about that at the time.
         </p>
-        <SignInPrivacyNote />
+        <p style={{ marginTop: "16px" }}>Sign in or create a free account to sync rules and screen time across devices.</p>
+        {onCancel && <p class="small muted">Local rules and usage won’t carry over. Active local blocks must retire before you can sync.</p>}
+        <SignInPrivacy />
       </div>
 
       <footer class="onboarding-footer">
@@ -156,11 +137,11 @@ export function FirstRun({
           class="button primary full"
           onClick={() => setStep("sign-in")}
         >
-          Sign in
+          Get started
         </button>
         <div class="action-links">
           <button type="button" class="link-button" onClick={() => setStep("pair")}>
-            Use another device to sign in
+            Pair with another device
           </button>
           <button type="button" class="link-button soft" onClick={() => setStep("standalone")}>
             Use on this browser only
@@ -190,7 +171,7 @@ function SignInFlow({
   api: ExtensionApi;
   now: number;
   onBack: () => void;
-  onDone: (route: "today" | "devices") => void;
+  onDone: (route: "today" | "devices" | "rules/new") => void;
 }) {
   const [link, setLink] = useState<AccountLinkState | null>(null);
   const [sameDevice, setSameDevice] = useState(true);
@@ -244,7 +225,7 @@ function SignInFlow({
 
   useEffect(() => {
     if (link?.state === "done") {
-      onDone("today");
+      onDone(link.purpose === "attach" ? "rules/new" : "today");
     }
   }, [link?.state]);
 

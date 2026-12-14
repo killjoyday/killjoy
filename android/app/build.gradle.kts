@@ -56,10 +56,11 @@ android {
 
     defaultConfig {
         applicationId = killjoyApplicationId
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.2.3"
     }
 
     flavorDimensions += "distribution"
@@ -135,6 +136,8 @@ for ((buildType, task) in buildRustCore) {
 }
 
 dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
     val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")
