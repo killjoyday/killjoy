@@ -63,6 +63,13 @@ jobs:
           # that commit from a private repository itself.
           fetch-depth: 0
 
+      - name: Validate workflows
+        run: |
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/actionlint.tar.gz" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""
+
       - name: Check optional subprojects
         id: present
         shell: bash
@@ -150,6 +157,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'scripts/android-build-*.sh'
+              - 'scripts/ci/android-upgrade.sh'
               - '.github/workflows/ci.yml'
             site:
               - 'site/**'
@@ -822,7 +830,12 @@ jobs:
 
       - name: Assemble debug APKs and run unit tests
         working-directory: android
-        run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
+        env:
+          # Both flavours exercise the same JNI code. Cover both architectures
+          # on main and use just the emulator ABI on PRs and in upgrade tests.
+          KILLJOY_ANDROID_ABIS: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule' || inputs.nightly) && 'x86_64' || 'arm64-v8a x86_64' }}
+        run: |
+          ./gradlew "-Pkilljoy.abis=${KILLJOY_ANDROID_ABIS// /,}" :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
 
       - name: Enforce a rule before and after upgrading from the previous Android tag
         if: github.event_name == 'schedule' || inputs.nightly

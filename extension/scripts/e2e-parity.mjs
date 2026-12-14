@@ -983,6 +983,12 @@ async function main() {
         return evs.body.events?.[0]?.stream ?? null;
       }, "rules stream id on Proxy Browser", 20_000);
 
+      // Open Today before the block begins. A newly created about:blank tab
+      // is itself blocked once the missing heartbeat has arrived.
+      const appPage = await m.context.newPage();
+      await appPage.setViewportSize({ width: 1280, height: 800 });
+      await appPage.goto(m.extUrl("app.html#/today"), { waitUntil: "domcontentloaded" });
+
       // Withhold LostDevice's rules events from Proxy Browser via relay-proxy
       await proxy.holdEvents(rulesStreamId, lostDeviceId);
 
@@ -1004,10 +1010,6 @@ async function main() {
         return rs.some((r) => r.rule.name === "Withheld Lost Phone rule");
       }, "Release Root to receive Lost Phone rule", 20_000);
       await lostDev.restart();
-
-      const appPage = await m.context.newPage();
-      await appPage.setViewportSize({ width: 1280, height: 800 });
-      await appPage.goto(m.extUrl("app.html#/today"), { waitUntil: "domcontentloaded" });
 
       // Wait for missing-rules to register in Proxy Browser's node and banner on Today
       try {

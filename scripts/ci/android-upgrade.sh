@@ -3,19 +3,24 @@
 set -euo pipefail
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_ACTIONS:-}" == true ]]
 export ANDROID_SERIAL=emulator-5554 KILLJOY_ANDROID_ABIS=x86_64
+export RUSTUP_TOOLCHAIN="$KILLJOY_RUST"
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 sdk=$ANDROID_HOME/cmdline-tools/latest/bin
 image='system-images;android-35;default;x86_64'
 "$sdk/sdkmanager" --install emulator "$image"
-echo no | "$sdk/avdmanager" create avd -n upgrade -k "$image"
+"$sdk/avdmanager" create avd -f -n upgrade -d pixel -k "$image" <<<no
+"$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx upgrade
 sudo chmod 666 /dev/kvm
 "$ANDROID_HOME/emulator/emulator" -avd upgrade -port 5554 -no-window -noaudio -no-snapshot -gpu swiftshader_indirect &
 pid=$!
-trap 'kill "$pid" || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true' EXIT
 
 tag=$(gh release list --limit 100 --json tagName,isDraft | jq -er '[.[] | select(.isDraft == false) | .tagName | select(test("^android-v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0]')
 git fetch --depth=1 origin "refs/tags/$tag"
 mkdir previous
 git archive FETCH_HEAD | tar -x -C previous
+ln -s "$PWD/target" previous/target
 # Both APKs need the same disposable debug certificate. Never sign in CI.
 (cd previous && bash scripts/android-build-app.sh :app:assembleFullDebug -Pkilljoy.abis=x86_64)
 bash scripts/android-build-app.sh :app:assembleFullDebugAndroidTest :miniviewer:assembleDebug
