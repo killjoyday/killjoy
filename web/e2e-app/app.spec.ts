@@ -274,8 +274,8 @@ async function buildBlock(name: string, app: string, delayMinutes: number): Prom
   await target.getByRole('combobox', { name: 'App id', exact: true }).fill(app);
   await target.getByRole('button', { name: 'Add', exact: true }).click();
   const retire = page.locator('#step-retire');
-  await retire.getByLabel('Removal delay, unit').selectOption({ label: 'minutes' });
-  await retire.getByLabel('Removal delay, number of minutes').fill(String(delayMinutes));
+  await retire.getByLabel('Notice required, unit').selectOption('60000');
+  await retire.getByLabel('Notice required, number of minutes').fill(String(delayMinutes));
 }
 
 const TETRIS = 'org.example.blocks';

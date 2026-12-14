@@ -80,21 +80,24 @@ fun TodayScreen(nav: Nav) {
     }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
-    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+    var disclosure by remember { mutableStateOf<Requirement?>(null) }
 
-    if (showAccessibilityDisclosure) {
+    disclosure?.let { permission ->
         DisclosureDialog(
-            requirement = Requirement.Accessibility,
+            requirement = permission,
             onAgree = {
-                showAccessibilityDisclosure = false
-                openSettings(context, Requirement.Accessibility)
+                disclosure = null
+                openSettings(context, permission)
             },
-            onDecline = { showAccessibilityDisclosure = false },
+            onDecline = { disclosure = null },
         )
     }
 
     Page {
-        if (data == null) return@Page
+        if (data == null) {
+            Quiet("Loading today’s activity…", Modifier.padding(top = 20.dp))
+            return@Page
+        }
         val day = data.day
         // This person's devices: another person's time isn't part of this day.
         val activeDevices = People.groups(data.status.personId, data.devices).firstOrNull { it.you }?.devices.orEmpty()
@@ -184,7 +187,7 @@ fun TodayScreen(nav: Nav) {
                     "Turn on the accessibility service so Killjoy can detect open apps and enforce rules.",
                     "Turn on",
                     color = if (!pinkUsed) colors.pink else colors.ink,
-                ) { showAccessibilityDisclosure = true }
+                ) { disclosure = Requirement.Accessibility }
             }
             TodayRules(nav, data.rules, words, now)
         }
@@ -267,6 +270,9 @@ fun TodayScreen(nav: Nav) {
                 style = KilljoyType.body,
                 color = colors.soft,
             )
+            if (filteredInfo?.thisDevice != false && !Requirement.UsageAccess.isGranted(context)) {
+                TextAction("Import the past week from Android") { disclosure = Requirement.UsageAccess }
+            }
         }
     }
 }

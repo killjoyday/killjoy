@@ -80,6 +80,9 @@ describe("Google and GitHub OAuth", () => {
     const home = await (await b.fetch("/")).text();
     expect(home).toContain("Continue with Google");
     expect(home).toContain("Continue with GitHub");
+    expect(home.indexOf("Continue with Google")).toBeLessThan(home.indexOf("Continue with GitHub"));
+    expect(home.indexOf("Continue with GitHub")).toBeLessThan(home.indexOf("Continue with email"));
+    expect(home.indexOf("Continue with email")).toBeLessThan(home.indexOf("Sign in with a passkey"));
 
     const start = await b.fetch("/auth/google/start?next=/account");
     expect(start.status).toBe(302);
@@ -171,6 +174,8 @@ describe("Google and GitHub OAuth", () => {
 
     const ghCb = await b.fetch(`/auth/github/callback?code=c2&state=${encodeURIComponent(ghState)}`);
     expect(ghCb.status).toBe(302);
+    // Adding a second method is not a login with that method.
+    expect(b.cookies.get("__Host-killjoy_method")).toBe("google");
     expect(ghCb.headers.get("location")).toBe("/account");
 
     const acc = (await (await b.fetch("/api/account")).json()) as {

@@ -89,7 +89,7 @@ fun RuleDetail(nav: Nav, id: String) {
         Text(
             when {
                 rule.unreadable -> "This rule uses features from a newer version of Killjoy and is enforced strictly until you update."
-                rule.custom -> "This rule uses options not shown in the visual editor. See the JSON below for the full definition."
+                rule.custom -> "This rule uses options not shown in the visual editor. See the full rule definition below."
                 else -> words.sentence(draft, now)
             },
             style = KilljoyType.sentence,
@@ -276,7 +276,7 @@ fun RuleDetail(nav: Nav, id: String) {
                     if (rule.retiringNeedsApproval) {
                         "Removal requested and waiting for approval. The rule stays active until then."
                     } else {
-                        "Removal requested and waiting to sync with the relay. The delay starts once the relay receives it."
+                        "Waiting to connect. The notice period starts when your request syncs."
                     },
                     style = KilljoyType.body,
                     color = colors.ink,
@@ -340,7 +340,7 @@ fun RuleDetail(nav: Nav, id: String) {
                 nav.go(Route.Editor("New rule", draft.copy(until = null, keepUntil = keep), forMinutes = length))
             }
         }
-        TextAction(if (showJson) "Hide JSON" else "Show JSON") { showJson = !showJson }
+        TextAction(if (showJson) "Hide rule definition" else "View rule definition") { showJson = !showJson }
         if (showJson) {
             Column {
                 Text(

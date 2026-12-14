@@ -256,8 +256,7 @@ class RuleWords(
         val what = when {
             draft.everythingExcept -> "Everything"
             items.isEmpty() -> "New rule"
-            items.size == 1 -> items[0].opening(draft)
-            else -> "${items[0].opening(draft)} + ${items.size - 1}"
+            else -> joined(items, 2).opening(draft)
         }
         val lock = draft.action is DraftAction.LockOut
         if (!lock && !draft.everythingExcept && items.isEmpty()) return "New rule"
@@ -442,7 +441,7 @@ class RuleWords(
             draft.allow -> "Can be removed immediately."
             draft.until != null -> "Ends automatically and can't be removed early."
             draft.retireDelayMs == 0uL -> keep?.let { "${it.replaceFirstChar(Char::uppercase)}." } ?: "Can be removed immediately."
-            else -> "${spoken(draft.retireDelayMs.toLong()).replaceFirstChar(Char::uppercase)} removal delay${keep?.let { "; $it" }.orEmpty()}."
+            else -> "Removal takes ${spoken(draft.retireDelayMs.toLong())}.${keep?.let { " ${it.replaceFirstChar(Char::uppercase)}." }.orEmpty()}"
         }
     }
 }

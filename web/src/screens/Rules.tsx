@@ -88,8 +88,7 @@ export function Rules() {
       {all.length === 0 ? (
         <Empty title="No rules yet">
           <p>
-            Rules are commitments made ahead of time. A block applies the moment you add it, and comes off only on the terms
-            you set when you made it. Start from a template, such as a daily limit or a bedtime.
+            Try a daily limit or a bedtime. Before you start, you’ll choose how long you have to wait to remove it.
           </p>
           <div class="actions">
             <a class="button primary" href={href('rules/new')}>

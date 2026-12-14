@@ -158,15 +158,15 @@ async function main() {
     // ------------------------------------------------------------------
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /^Sign in$/i }).waitFor({ state: "visible" });
-    await page.getByRole("button", { name: /Use another device to sign in/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /^Get started$/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /Pair with another device/i }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Use on this browser only/i }).waitFor({ state: "visible" });
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "first-run-light.png") });
     console.log("PASS: First run landing shows all three Android choices");
 
     // 1a. Same-device sign-in (no check code), fallback to other device, and auto-entry to Today
     const newTabPromise = context.waitForEvent("page");
-    await page.getByRole("button", { name: /^Sign in$/i }).click();
+    await page.getByRole("button", { name: /^Get started$/i }).click();
     await page.getByText(/Finish signing in in the tab that opened/i).waitFor({ state: "visible" });
     const signInTab = await newTabPromise;
     await signInTab.close();
@@ -177,7 +177,7 @@ async function main() {
     // 1b. Pair with a device flow
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /Use another device to sign in/i }).click();
+    await page.getByRole("button", { name: /Pair with another device/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).click();
     await page.getByText(/KILL\s*729K/).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Cancel/i }).click();
@@ -227,6 +227,23 @@ async function main() {
     await page.getByRole("button", { name: /Start 50m focus/i }).click();
     await page.getByText(/Focus session started/i).waitFor({ state: "visible" });
     console.log("PASS: Popup in mode 'device' shows today's time, nearest limits, quick focus, and Open Killjoy");
+
+    // A successful status request doesn't guarantee the counts and decision loaded.
+    await sendControl(sw, { action: "reset", preset: "device", partial: true });
+    const partial = await context.newPage();
+    await partial.addInitScript(() => {
+      chrome.tabs.query = (_, callback) => callback([{ url: "https://example.org/" }]);
+    });
+    await partial.goto(extUrl("popup.html"), { waitUntil: "networkidle" });
+    await partial.getByText("Screen time unavailable").waitFor();
+    await partial.getByText("Couldn’t check this site.").waitFor();
+    assert.equal(await partial.getByText("Not restricted.").count(), 0);
+    await sendControl(sw, { action: "reset", preset: "device" });
+    await partial.getByRole("button", { name: "Try again" }).click();
+    await partial.getByText("Not restricted.").waitFor();
+    await partial.getByText("Social daily limit").waitFor();
+    await partial.close();
+    console.log("PASS: Partial reads stay unknown until the popup retries");
 
     // 2c. mode: "device" standalone (signed out)
     await sendControl(sw, { action: "reset", preset: "standalone" });

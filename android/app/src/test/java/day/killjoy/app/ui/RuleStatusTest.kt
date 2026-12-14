@@ -181,6 +181,10 @@ class RuleStatusTest {
         assertEquals("reddit.com is always blocked.", words.sentence(site, now))
         assertEquals("reddit.com blocked", words.title(site.copy(name = ""), now))
         assertEquals(
+            "YouTube and reddit.com limit",
+            words.title(draft(Limit.Time(30u, Per.Day)).copy(name = "", sites = listOf("reddit.com")), now),
+        )
+        assertEquals(
             "YouTube and reddit.com are always blocked.",
             words.sentence(draft().copy(sites = listOf("reddit.com")), now),
         )

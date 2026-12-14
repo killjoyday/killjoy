@@ -249,7 +249,9 @@ The browser device holds full device keys (Ed25519 signing key, X25519 encryptio
 
 - **Update (`0.1.2`):** carries the same-device sign-in return, the blocked-tab restore fix (a late recheck could send a tab back to the page a rule had just stopped covering, over a newer navigation) and the earned-exit fix (an exit that already held no longer shows the block page first). Uploaded and submitted for review on `2026-12-10`, once `0.1.0` was public, with automatic publishing on; `0.1.0` stays public until it passes. The package is `killjoy-chromium-0.1.2.zip` from commit `c632c3b`, SHA-256 `2d50c4001463a39745111c8ec54ca799e9c78a44af8bc33725f7cfb6504a4d49`, the same file as on the GitHub pre-release. `0.1.0` still signs in against the current accounts service by the check-code path. `0.1.1` and `0.1.2` are on GitHub as pre-releases (`extension-v0.1.1`, `extension-v0.1.2`) with a keyed zip for loading unpacked.
 
-For subsequent releases, bump `version` in `extension/package.json`, run `pnpm --dir extension run build:core && pnpm --dir extension run package`, and upload via the Developer Dashboard or `node extension/scripts/publish-chrome.mjs` (or `.github/workflows/release-extension.yml` once `chrome-web-store` OAuth secrets are configured).
+- **Update (`0.1.3`)** adds the new account setup. Submitted to Chrome for review on 2026-12-14 with automatic publishing enabled. The store archive on the GitHub pre-release `extension-v0.1.3` has SHA-256 `0be50411dc9b7da412e10ca646888dfca08f2f0822cbe1094f89174546f9153a`.
+
+Follow [the release workflow](releases.md#prepare-a-patch) to publish the GitHub packages and submit the same Chromium store archive for review. The main-only `chrome-web-store` environment supplies `WIF_PROVIDER`, `CWS_PUBLISHER_ID` and `SERVICE_ACCOUNT`. Run `gh workflow run release-extension.yml --ref main` with no inputs to check the store.
 
 ### Extension messaging API for screens
 
