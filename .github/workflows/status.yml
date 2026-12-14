@@ -6,17 +6,19 @@ on:
 permissions: {}
 jobs:
   chrome:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/release-extension.yml
+    uses: ./.github/workflows/store.yml
     permissions:
       contents: read
-      id-token: write
+      actions: write
+    with:
+      product: extension
   play:
-    if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/release-android.yml
+    uses: ./.github/workflows/store.yml
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+      actions: write
+    with:
+      product: android
   status:
     needs: [chrome, play]
     if: always() && github.ref == 'refs/heads/main'

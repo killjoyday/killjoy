@@ -108,9 +108,8 @@ def android(directory, sha, v):
     cert = run("keytool", "-printcert", "-jarfile", bundle).replace(":", "").lower()
     if "jar verified." not in verified or "unsigned entries" in verified or CERT not in cert:
         raise ValueError("Unexpected bundle signature")
-    asset, = [a for a in info["assets"] if a["name"] == bundle.name and a["digest"] == digest(bundle)]
-    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print(f"asset={asset['apiUrl'].split('/')[-1]}\nsha256={digest(bundle)[7:]}\ncode={v['code']}", file=out)
+    if not any(a["name"] == bundle.name and a["digest"] == digest(bundle) for a in info["assets"]):
+        raise ValueError("Bundle digest mismatch")
     return [apk.rename(directory / f"killjoy-{v['android']}.apk")], digest(bundle)
 
 

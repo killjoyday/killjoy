@@ -1,20 +1,16 @@
 name: Release Android to closed testing
 on:
   workflow_dispatch:
-  workflow_call:
     inputs:
-      asset:
-        description: GitHub release asset ID of the signed Play AAB (leave empty to check Alpha)
+      sha:
+        description: Expected commit on main
         type: string
-      sha256:
-        description: SHA-256 of the signed Play AAB
-        type: string
-      code:
-        type: string
+      publish:
+        description: Promote the GitHub pre-release for this commit
+        type: boolean
       notes:
-        description: Release notes in English
+        description: Play release notes
         type: string
-
 permissions: {}
 concurrency: play-closed
 
@@ -25,21 +21,39 @@ jobs:
     permissions:
       # GitHub requires push access even to read a draft release asset.
       contents: write
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
-      - name: Verify bundle checksum
-        if: inputs.asset != ''
+      - name: Verify release authorization
+        if: inputs.publish
         env:
-          ASSET: ${{ inputs.asset }}
-          SHA256: ${{ inputs.sha256 }}
+          EXPECTED: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          FULL: 'true'
+        run: |
+          [[ "$EXPECTED" == "$GITHUB_SHA" ]]
+          bash scripts/ci/verified-run.sh
+      - name: Verify bundle against the GitHub pre-release
+        if: inputs.publish
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$ASSET" =~ ^[0-9]+$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -H 'Accept: application/octet-stream' > play.aab
-          echo "$SHA256  play.aab" | sha256sum --check
+          set -euo pipefail
+          version=$(python3 -c 'from scripts.ci.release import versions; print(versions()["android"])')
+          tag=android-v$version
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          gh release download "$tag" -p release.json
+          jq -e --arg sha "$GITHUB_SHA" '.commit == $sha' release.json
+          gh release download "signed-$GITHUB_SHA" -p app-play-release.aab
+          mv app-play-release.aab play.aab
+          hash=$(jq -er '.bundle | sub("^sha256:";"")' release.json)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+          echo "$hash  play.aab" | sha256sum --check
+          echo "VERSION_CODE=$(jq -er '.versionCode | numbers' release.json)" >> "$GITHUB_ENV"
+          echo 'ASSET=play.aab' >> "$GITHUB_ENV"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         id: auth
         with:
@@ -51,10 +65,8 @@ jobs:
           export_environment_variables: false
       - name: Check or update Killjoy Alpha
         env:
-          VERSION_CODE: ${{ inputs.code }}
           PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
           NOTES: ${{ inputs.notes }}
-          ASSET: ${{ inputs.asset }}
         run: node scripts/publish-play.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

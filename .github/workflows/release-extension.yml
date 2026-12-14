@@ -1,10 +1,16 @@
 name: Chrome Web Store
 on:
   workflow_dispatch:
-  workflow_call:
     inputs:
+      sha:
+        description: Expected commit on main
+        type: string
       publish:
+        description: Promote the GitHub pre-release for this commit
         type: boolean
+      notes:
+        description: Play release notes
+        type: string
 permissions: {}
 concurrency: release-extension
 jobs:
@@ -13,11 +19,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
+      - name: Verify release authorization
+        if: inputs.publish
+        env:
+          EXPECTED: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          FULL: 'true'
+        run: |
+          [[ "$EXPECTED" == "$GITHUB_SHA" ]]
+          bash scripts/ci/verified-run.sh
       - name: Read the verified GitHub package
         if: inputs.publish
         env:

@@ -56,10 +56,6 @@ jobs:
     permissions:
       contents: write
       actions: read
-    outputs:
-      asset: ${{ steps.release.outputs.asset }}
-      sha256: ${{ steps.release.outputs.sha256 }}
-      code: ${{ steps.release.outputs.code }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
         with:
@@ -79,14 +75,13 @@ jobs:
   play:
     needs: android
     if: inputs.play
+    uses: ./.github/workflows/store.yml
     permissions:
-      contents: write
-      id-token: write
-    uses: ./.github/workflows/release-android.yml
+      contents: read
+      actions: write
     with:
-      asset: ${{ needs.android.outputs.asset }}
-      sha256: ${{ needs.android.outputs.sha256 }}
-      code: ${{ needs.android.outputs.code }}
+      product: android
+      publish: true
       notes: ${{ inputs.notes }}
   extension:
     needs: verify
@@ -114,12 +109,14 @@ jobs:
   chrome:
     needs: extension
     if: inputs.chrome
+    uses: ./.github/workflows/store.yml
     permissions:
       contents: read
-      id-token: write
-    uses: ./.github/workflows/release-extension.yml
+      actions: write
     with:
+      product: extension
       publish: true
+      notes: ${{ inputs.notes }}
   dashboard:
     needs: verify
     if: inputs.dashboard
