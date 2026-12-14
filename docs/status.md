@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-15
+
+- **Browser limits**. Extension 0.1.5 checks tabs independently of foreground usage, including after navigation, a worker restart or a disconnected desktop service. The native host supports read-only checks. Local time limits wake the node at the threshold. Chromium tests cover both modes, multiple windows, account and rule changes, and restoring a saved page. See [browser enforcement](browser.md#tab-decisions-and-usage) and [Linux native host releases](releases.md#linux-native-host).
+
 ## 2026-12-14
 
 - **Static Worker deployments**. The dashboard and website promote a specific uploaded version and verify the version serving traffic. This keeps domain management outside the deployment token’s permissions.

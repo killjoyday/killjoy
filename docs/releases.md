@@ -19,6 +19,19 @@ shared limits, revocation, withheld events and recovery. The emulator runs both 
 upgrade from the last Android tag using one disposable debug certificate. Physical device
 checks for permissions, power management and enforcement still belong in release testing.
 
+## Linux native host
+
+The extension pre-release also carries `killjoy-native-linux-x86_64-<version>.tar.gz`.
+Full CI builds the embedded dashboard, `killjoy` and `killjoyd`, then tests both browser
+modes with Chromium. The three browser ZIPs and the native archive share one checksum
+file and release manifest. The version on the archive identifies the matching extension.
+
+For a separate Linux service, verify the archive against `SHA256SUMS`, extract it and
+install both executables together as in [Linux installation](linux.md#install).
+Run `killjoy service install` and `killjoy browser install` from the updated installation,
+then restart the browser so it launches the new host. A browser store update alone
+cannot replace the local executables.
+
 ## Prepare a patch
 
 1. From a clean branch run `python3 scripts/ci/release.py bump android extension`.

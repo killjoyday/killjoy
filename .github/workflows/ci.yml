@@ -728,10 +728,26 @@ jobs:
         run: pnpm run --if-present lint:firefox
 
       - run: pnpm --dir extension run package
+
+      # Release promotes the artifacts from a full manual CI run on main.
+      - name: Test and package the matching Linux native host and service
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web run build
+          test -s web/build/index.html
+          cargo build --locked --release -p killjoy-cli -p killjoyd --bin killjoy --bin killjoyd
+          pnpm --dir web exec playwright install --with-deps chromium
+          KILLJOY_E2E_BIN_DIR="$PWD/target/release" node extension/scripts/e2e-enforcement.mjs
+          version=$(node -p "require('./extension/package.json').version")
+          tar -czf "extension/dist/killjoy-native-linux-x86_64-$version.tar.gz" -C target/release killjoy killjoyd
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: extension
-          path: extension/dist/*.zip
+          path: |
+            extension/dist/*.zip
+            extension/dist/*.tar.gz
           if-no-files-found: error
 
       - name: Standalone and paired Chromium, shared limits, missing rules, recovery and unlocks
@@ -743,7 +759,7 @@ jobs:
           cargo build -p killjoyd -p killjoy-cli
           cargo build -p killjoy-node --example relay-proxy
           pnpm --dir web exec playwright install --with-deps chromium
-          for suite in device integrated parity; do
+          for suite in enforcement device integrated parity; do
             node "extension/scripts/e2e-$suite.mjs"
           done
 

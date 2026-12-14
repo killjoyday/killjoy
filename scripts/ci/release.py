@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 from zipfile import ZipFile
 
@@ -122,7 +123,12 @@ def extension(directory, run_id, version):
             manifest = json.loads(archive.read("manifest.json"))
             if archive.testzip() or manifest["version"] != version or ("key" in manifest) != ("unpacked" in path.name):
                 raise ValueError("Unexpected extension archive")
-    return files
+    native = directory / f"killjoy-native-linux-x86_64-{version}.tar.gz"
+    with tarfile.open(native, "r:gz") as archive:
+        if sorted(archive.getnames()) != ["killjoy", "killjoyd"] or not all(
+                item.isfile() and item.mode & 0o111 and item.size for item in archive):
+            raise ValueError("Unexpected native host archive")
+    return [*files, native]
 
 
 def promote(product):

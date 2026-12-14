@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -27,7 +28,20 @@ class Release(unittest.TestCase):
                     if "unpacked" in name:
                         data["key"] = "pinned"
                     archive.writestr("manifest.json", json.dumps(data))
-            self.assertEqual(len(release.extension(path, "run", "1")), 3)
+            native = path / "killjoy-native-linux-x86_64-1.tar.gz"
+            binary = path / "binary"
+            binary.write_bytes(b"executable")
+            binary.chmod(0o755)
+            with tarfile.open(native, "w:gz") as archive:
+                archive.add(binary, arcname="killjoy")
+            with self.assertRaises(ValueError):
+                release.extension(path, "run", "1")
+            with tarfile.open(native, "w:gz") as archive:
+                for name in ("killjoy", "killjoyd"):
+                    archive.add(binary, arcname=name)
+            assets = release.extension(path, "run", "1")
+            self.assertEqual(len(assets), 4)
+            self.assertIn(native, assets)
             with ZipFile(path / "killjoy-chromium-1.zip", "w") as archive:
                 archive.writestr("manifest.json", '{"version":"1","key":"pinned"}')
             with self.assertRaises(ValueError):
