@@ -15,8 +15,13 @@ echo "$*" >> calls
 case "$1 $2 $3" in
   'run view 42')
     if ! test -e ready; then touch ready; exit 1; fi
-    echo expected ;;
-  'run watch 42') exit 0 ;;
+    case "$*" in
+      *conclusion*) echo "$RESULT" ;;
+      *) echo expected ;;
+    esac ;;
+  'run watch 42')
+    if ! test -e watching; then touch watching; exit 1; fi
+    exit 0 ;;
   *) exit 2 ;;
 esac
 """)
@@ -28,5 +33,12 @@ esac
             self.assertNotEqual(changed.returncode, 0)
             self.assertIn("main moved", changed.stderr)
             calls = Path(tmp, "calls").read_text()
-            self.assertEqual(calls.count("run view 42"), 3)
-            self.assertEqual(calls.count("run watch 42"), 1)
+            self.assertEqual(calls.count("run view 42 --json headSha"), 4)
+            self.assertEqual(calls.count("run watch 42"), 2)
+
+            # A real terminal result must stop the retry loop immediately.
+            env.update(GITHUB_SHA="expected", RESULT="failure")
+            Path(tmp, "watching").unlink()
+            failed = subprocess.run(["bash", script, "42"], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("ended with failure", failed.stderr)
