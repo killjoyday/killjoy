@@ -707,7 +707,7 @@ async function main() {
       await appPage.getByRole("heading", { name: "Build a rule" }).waitFor({ timeout: 10_000 });
       await appPage.getByRole("textbox", { name: "Name", exact: true }).fill("Delayed ask Reddit");
       await addDomainInMatcherAdder(appPage, "reddit.com");
-      await appPage.getByLabel("This block has an exit").check();
+      await appPage.getByLabel("Allow a temporary unlock").check();
       await appPage.getByRole("radio", { name: "Ask, then wait", exact: true }).check();
       await appPage.getByLabel("Wait before opening (minutes)").fill("1");
       await appPage.getByLabel("Opens for (minutes)").fill("10");

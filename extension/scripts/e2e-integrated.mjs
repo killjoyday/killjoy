@@ -129,7 +129,7 @@ async function main() {
       await appPage.getByRole("heading", { name: "Build a rule" }).waitFor({ timeout: 10_000 });
       await appPage.getByRole("textbox", { name: "Name", exact: true }).fill("Reddit with passes");
       await addDomainInMatcherAdder(appPage, "reddit.com");
-      await appPage.getByLabel("This block has an exit").check();
+      await appPage.getByLabel("Allow a temporary unlock").check();
       await appPage.getByRole("radio", { name: "Passes", exact: true }).check();
       await capturePage(appPage, "builder", { sizes: [390, 1280], themes: ["light", "dark"] });
 
