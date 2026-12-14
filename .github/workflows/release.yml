@@ -49,7 +49,7 @@ jobs:
           fi
           if ! ci=$(bash scripts/ci/verified-run.sh); then
             run=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" -f ref=main -F return_run_details=true --jq .workflow_run_id)
-            gh run watch "$run" --interval 20 --exit-status
+            bash scripts/ci/wait-run.sh "$run"
             ci=$(bash scripts/ci/verified-run.sh)
           fi
           echo "ci=$ci" >> "$GITHUB_OUTPUT"
