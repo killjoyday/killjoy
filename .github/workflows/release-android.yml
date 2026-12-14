@@ -1,12 +1,15 @@
 name: Release Android to closed testing
 on:
   workflow_dispatch:
+  workflow_call:
     inputs:
       asset:
         description: GitHub release asset ID of the signed Play AAB (leave empty to check Alpha)
         type: string
       sha256:
         description: SHA-256 of the signed Play AAB
+        type: string
+      code:
         type: string
       notes:
         description: Release notes in English
@@ -48,7 +51,14 @@ jobs:
           export_environment_variables: false
       - name: Check or update Killjoy Alpha
         env:
+          VERSION_CODE: ${{ inputs.code }}
           PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
           NOTES: ${{ inputs.notes }}
           ASSET: ${{ inputs.asset }}
         run: node scripts/publish-play.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: store-play
+          path: play.json
+          overwrite: true

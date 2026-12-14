@@ -1,0 +1,157 @@
+"""Prepare patch commits locally, then promote immutable packages on GitHub."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from zipfile import ZipFile
+
+GRADLE = Path("android/app/build.gradle.kts")
+PACKAGE = Path("extension/package.json")
+CERT = "3963bce4e90d579bcb8df8e99c3584295155d260eb6f58c59eb4f33670c30a01"
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def gh(*args):
+    return run("gh", *args)
+
+
+def versions():
+    gradle = GRADLE.read_text()
+    return {"android": re.search(r'versionName = "([\d.]+)"', gradle)[1],
+            "code": int(re.search(r"versionCode = (\d+)", gradle)[1]),
+            "extension": json.loads(PACKAGE.read_text())["version"]}
+
+
+def patch(version):
+    major, minor, build = map(int, version.split("."))
+    return f"{major}.{minor}.{build + 1}"
+
+
+def bump(products):
+    v = versions()
+    if not products or set(products) - {"android", "extension"}:
+        raise SystemExit("Choose android, extension or both")
+    for product in set(products):
+        path = GRADLE if product == "android" else PACKAGE
+        text = path.read_text()
+        old = v[product]
+        if product == "android":
+            code = v["code"]
+            text = text.replace(f"versionCode = {code}", f"versionCode = {code + 1}")
+        path.write_text(text.replace(f'"{old}"', f'"{patch(old)}"', 1))
+    print(versions())
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def draft(tag, sha, files, notes):
+    releases = json.loads(gh("release", "list", "--limit", "100", "--json", "tagName,isDraft"))
+    if not any(r["tagName"] == tag for r in releases):
+        gh("release", "create", tag, "--target", sha, "--draft", "--prerelease",
+           "--title", tag.replace("-v", " ").capitalize(), "--notes", notes)
+    def read():
+        return json.loads(gh("release", "view", tag, "--json", "isDraft,targetCommitish,assets,isPrerelease"))
+    release = read()
+    if release["targetCommitish"] != sha or not release["isPrerelease"]:
+        raise ValueError(f"{tag} already targets another build")
+    expected = {p.name: digest(p) for p in files}
+    actual = {a["name"]: a["digest"] for a in release["assets"]}
+    if not actual.items() <= expected.items():
+        raise ValueError("Unexpected release content, refusing to overwrite")
+    for path in files:
+        if path.name not in actual:
+            if not release["isDraft"]:
+                raise ValueError("Incomplete public release")
+            gh("release", "upload", tag, str(path))
+    release = read()
+    if {a["name"]: a["digest"] for a in release["assets"]} != expected:
+        raise ValueError("Release checksum mismatch")
+    return release
+
+
+def stage():
+    sha = run("git", "rev-parse", "HEAD")
+    if run("git", "status", "--porcelain") or sha != gh("api", "repos/{owner}/{repo}/commits/main", "--jq", ".sha"):
+        raise ValueError("Build from a clean checkout at main")
+    subprocess.run(["bash", "scripts/android-build-app.sh", ":app:assembleFullRelease",
+                    ":app:bundlePlayRelease"], check=True)
+    out = Path("android/app/build/outputs")
+    draft("signed-" + sha, sha, [out / "apk/full/release/app-full-release.apk",
+                                  out / "bundle/playRelease/app-play-release.aab"], "Private signing handoff")
+
+
+def android(directory, sha, v):
+    tag = "signed-" + sha
+    info = json.loads(gh("release", "view", tag, "--json", "isDraft,targetCommitish,assets"))
+    if not info["isDraft"] or info["targetCommitish"] != sha:
+        raise ValueError("Missing matching signing draft")
+    gh("release", "download", tag, "--dir", str(directory))
+    apk = directory / "app-full-release.apk"
+    bundle = directory / "app-play-release.aab"
+    tools = max((Path(os.environ["ANDROID_HOME"]) / "build-tools").glob("[0-9]*"), key=lambda p: p.name)
+    signer = run(tools / "apksigner", "verify", "--print-certs", apk)
+    package = run(tools / "aapt", "dump", "badging", apk).splitlines()[0]
+    if CERT not in signer or not package.startswith(
+            f"package: name='day.killjoy' versionCode='{v['code']}' versionName='{v['android']}'"):
+        raise ValueError("Unexpected APK signer or version")
+    verified = run("jarsigner", "-verify", bundle)
+    cert = run("keytool", "-printcert", "-jarfile", bundle).replace(":", "").lower()
+    if "jar verified." not in verified or "unsigned entries" in verified or CERT not in cert:
+        raise ValueError("Unexpected bundle signature")
+    asset, = [a for a in info["assets"] if a["name"] == bundle.name and a["digest"] == digest(bundle)]
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"asset={asset['apiUrl'].split('/')[-1]}\nsha256={digest(bundle)[7:]}\ncode={v['code']}", file=out)
+    return [apk.rename(directory / f"killjoy-{v['android']}.apk")], digest(bundle)
+
+
+def extension(directory, run_id, version):
+    gh("run", "download", run_id, "-n", "extension", "-D", str(directory))
+    files = [directory / f"killjoy-{browser}-{version}{suffix}.zip"
+             for browser, suffix in (("chromium", ""), ("chromium", "-unpacked"), ("firefox", ""))]
+    for path in files:
+        with ZipFile(path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            if archive.testzip() or manifest["version"] != version or ("key" in manifest) != ("unpacked" in path.name):
+                raise ValueError("Unexpected extension archive")
+    return files
+
+
+def promote(product):
+    sha, ci = os.environ["GITHUB_SHA"], os.environ["CI_RUN"]
+    v = versions()
+    version = v[product]
+    tag = f"{product}-v{version}"
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        directory = Path(tmp)
+        record = dict(commit=sha, ci=ci, tag=tag)
+        if product == "android":
+            files, record["bundle"] = android(directory, sha, v)
+            record["versionCode"] = v["code"]
+        else:
+            files = extension(directory, ci, version)
+        record["assets"] = {p.name: digest(p) for p in files}
+        checks = directory / "SHA256SUMS"
+        checks.write_text("".join(f"{digest(p)[7:]}  {p.name}\n" for p in files))
+        manifest = directory / "release.json"
+        manifest.write_text(json.dumps(record, indent=2) + "\n")
+        release = draft(tag, sha, files + [checks, manifest], os.environ["NOTES"])
+        if release["isDraft"]:
+            gh("release", "edit", tag, "--draft=false", "--prerelease")
+        if gh("api", "repos/{owner}/{repo}/commits/" + tag, "--jq", ".sha") != sha:
+            raise ValueError("Unexpected tag commit")
+        Path(product + ".json").write_bytes(manifest.read_bytes())
+
+
+if __name__ == "__main__":
+    command, *args = sys.argv[1:]
+    {"bump": lambda: bump(args), "stage": stage, "promote": lambda: promote(*args)}[command]()

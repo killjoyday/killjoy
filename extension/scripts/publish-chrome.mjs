@@ -232,6 +232,15 @@ async function publishDraft(cfg, accessToken) {
   return data;
 }
 
+function report(data) {
+  if (process.env.GITHUB_ACTIONS) {
+    const { publishedItemRevisionStatus, submittedItemRevisionStatus, lastAsyncUploadState } = data;
+    fs.writeFileSync("chrome.json", JSON.stringify({
+      publishedItemRevisionStatus, submittedItemRevisionStatus, lastAsyncUploadState,
+    }));
+  }
+}
+
 async function main() {
   const { zipPath, publish, status } = parseArgs(process.argv.slice(2));
   const cfg = readConfig(process.env);
@@ -239,6 +248,7 @@ async function main() {
   if (status) {
     const accessToken = cfg.accessToken ?? await exchangeRefreshToken(cfg);
     const itemStatus = await fetchStatus(cfg, accessToken);
+    report(itemStatus);
     console.log(formatStatusOutput(itemStatus, cfg.extensionId));
     return;
   }
@@ -257,6 +267,20 @@ async function main() {
     `Uploading ${path.basename(zipPath)} (${zipBytes.length} bytes) to Chrome Web Store item ${cfg.extensionId}…`
   );
   const accessToken = cfg.accessToken ?? await exchangeRefreshToken(cfg);
+  if (publish) {
+    const before = await fetchStatus(cfg, accessToken);
+    report(before);
+    const matches = (revision) => revision?.distributionChannels?.some(ch => ch.crxVersion === pkg.version);
+    const pending = before.submittedItemRevisionStatus;
+    if (matches(before.publishedItemRevisionStatus) ||
+        (matches(pending) && ["PENDING_REVIEW", "STAGED", "IN_REVIEW", "PENDING_PUBLISH"].includes(pending.state))) {
+      console.log("This version is already published or submitted.");
+      return;
+    }
+    if (pending && !["DRAFT", "REJECTED", "CANCELLED"].includes(pending.state)) {
+      throw new Error("Another Chrome review is pending. Retry after it clears.");
+    }
+  }
   const uploaded = await uploadZip(cfg, accessToken, zipBytes);
   const finalUpload = await waitForUpload(cfg, accessToken, uploaded);
   console.log(
@@ -270,6 +294,7 @@ async function main() {
 
   console.log(`Submitting item ${cfg.extensionId} for Chrome Web Store review…`);
   const published = await publishDraft(cfg, accessToken);
+  report(await fetchStatus(cfg, accessToken));
   console.log(`Publish request accepted (state=${published.state ?? "submitted"}).`);
 }
 
