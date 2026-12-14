@@ -1,3 +1,4 @@
+import { Mark } from '../mark.gen';
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ApiError } from '../api/client';
@@ -28,22 +29,16 @@ export function Loading({ what = 'Loading' }: { what?: string }) {
 }
 
 export function ErrorState({ error, retry, what }: { error: ApiError; retry?: () => void; what: string }) {
-  if (error.kind === 'offline') {
-    return (
-      <div class="state" role="alert">
-        <h2>Can’t load {what}</h2>
-        <p>
-          {webApp.value
-            ? 'Can’t reach Killjoy right now. This page will update automatically once you’re back online.'
-            : 'The Killjoy service isn’t answering. This page will fill in again when it is back.'}
-        </p>
-      </div>
-    );
-  }
   return (
     <div class="state" role="alert">
       <h2>Can’t load {what}</h2>
-      <p>{webApp.value ? error.message : `The service said: ${error.message}`}</p>
+      <p>
+        {error.kind === 'offline'
+          ? webApp.value
+            ? 'Can’t reach Killjoy right now. Check your connection and try again.'
+            : 'The Killjoy service isn’t answering. Check that it’s running.'
+          : error.message}
+      </p>
       {retry && (
         <div class="actions">
           <button class="button" onClick={retry}>
@@ -58,6 +53,7 @@ export function ErrorState({ error, retry, what }: { error: ApiError; retry?: ()
 export function Empty({ title, children }: { title: string; children?: ComponentChildren }) {
   return (
     <div class="state">
+      <Mark />
       <h2>{title}</h2>
       {children}
     </div>
@@ -222,7 +218,7 @@ export function DurationInput({
       >
         {allowed.map(([name, size]) => (
           <option key={name} value={size}>
-            {name}
+            {Number(text) === 1 ? name.slice(0, -1) : name}
           </option>
         ))}
       </select>

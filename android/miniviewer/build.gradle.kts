@@ -13,6 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "day.killjoy.miniviewer"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 31
         targetSdk = 36
         versionCode = 1
@@ -27,4 +28,9 @@ android {
 
 kotlin {
     jvmToolchain(17)
+}
+
+dependencies {
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
 }

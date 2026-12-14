@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds and packages deterministic store zip archives for Chromium and Firefox:
 //   dist/killjoy-chromium-<version>.zip  (no manifest `key`)
+//   dist/killjoy-chromium-<version>-unpacked.zip  (pinned key)
 //   dist/killjoy-firefox-<version>.zip
 //
 // Entries are sorted lexicographically by POSIX path with fixed timestamps
@@ -142,6 +143,11 @@ async function main() {
   const firefoxDir = await buildTarget("firefox", { store: true, outDirName: "firefox" });
 
   const targets = [
+    {
+      label: "Chromium (unpacked)",
+      dir: await buildTarget("chromium", { store: false, outDirName: "chromium" }),
+      zip: path.join(distRoot, `killjoy-chromium-${pkg.version}-unpacked.zip`),
+    },
     {
       label: "Chromium (store)",
       dir: chromiumDir,
