@@ -36,6 +36,7 @@ import {
   handleErrors,
   htmlResponse,
   jsonResponse,
+  parseCookies,
   readFormOrJson,
   readJsonObject,
   redirectResponse,
@@ -87,6 +88,16 @@ function withCors(response: Response): Response {
   const out = new Response(response.body, response);
   for (const [k, v] of Object.entries(LINK_CORS_HEADERS)) out.headers.set(k, v);
   return out;
+}
+
+// This preference records only the method and whether this browser has signed
+// in before. It never identifies a person or authorizes a link.
+const METHOD_COOKIE = "__Host-killjoy_method";
+
+function rememberMethod(request: Request, response: Response, method: "email" | "passkey" | OAuthProvider): Response {
+  const returning = parseCookies(request).has(METHOD_COOKIE) ? ".returning" : "";
+  response.headers.append("set-cookie", `${METHOD_COOKIE}=${method}${returning}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=15552000`);
+  return response;
 }
 
 function acceptsHtml(request: Request): boolean {
@@ -284,7 +295,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (active) {
       return attachRefreshedCookie(redirectResponse(nextUrl), active.refreshedCookie);
     }
-    return htmlResponse(renderSignInPage({ config, nextUrl }));
+    const link = nextUrl.startsWith("/link/") ? await getLink(env.DB, nextUrl.slice(6)) : null;
+    return htmlResponse(renderSignInPage({
+      config, nextUrl,
+      destination: link?.kind === "agent" ? undefined : link?.name,
+      lastMethod: parseCookies(request).get(METHOD_COOKIE)?.split(".")[0],
+    }));
   }
 
   if (method === "GET" && url.pathname === "/account") {
@@ -325,7 +341,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (method === "GET" && url.pathname === "/app/return") {
     // Fallback page when Android does not intercept the App Link (e.g., app not installed).
     // Never read or echo query parameters so the one-time return code never appears in HTML.
-    return htmlResponse(renderAppReturnPage());
+    return htmlResponse(renderAppReturnPage(), 200, { "referrer-policy": "no-referrer" });
   }
 
   if (method === "GET" && parts.length === 3 && parts[0] === "link" && parts[2] === "done") {
@@ -365,6 +381,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           user,
           bundle,
           sessionCreatedAt: active.session.created_at,
+          returning: parseCookies(request).get(METHOD_COOKIE)?.endsWith(".returning") ?? false,
         }),
         link ? 200 : 404,
         cspHeader,
@@ -417,19 +434,19 @@ async function route(request: Request, env: Env): Promise<Response> {
     try {
       const result = await verifyEmailSignInCode(env.DB, request, fields.email ?? "", fields.code ?? "");
       if (acceptsHtml(request)) {
-        return redirectResponse(result.nextUrl, 303, [result.setCookie]);
+        return rememberMethod(request, redirectResponse(result.nextUrl, 303, [result.setCookie]), "email");
       }
-      return jsonResponse(
+      return rememberMethod(request, jsonResponse(
         { ok: true, redirect: result.nextUrl },
         200,
         { "set-cookie": result.setCookie },
-      );
+      ), "email");
     } catch (err) {
       if (acceptsHtml(request) && err instanceof HttpError) {
         return htmlResponse(
           renderSignInPage({
             config,
-            nextUrl: "/account",
+            nextUrl: sanitizeNextUrl(fields.next),
             emailSentTo: (fields.email ?? "").trim().toLowerCase(),
             error: err.message,
           }),
@@ -472,7 +489,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     const cookies: string[] = [];
     if (result.setCookie) cookies.push(result.setCookie);
     else if (active?.refreshedCookie) cookies.push(active.refreshedCookie);
-    return redirectResponse(result.nextUrl, 303, cookies);
+    const response = redirectResponse(result.nextUrl, 303, cookies);
+    return result.setCookie ? rememberMethod(request, response, "email") : response;
   }
 
   // --- OAuth (Google & GitHub) ----------------------------------------------
@@ -513,7 +531,8 @@ async function route(request: Request, env: Env): Promise<Response> {
         provider,
         active?.session.user_id ?? null,
       );
-      return redirectResponse(result.redirectUrl, 302, result.setCookies);
+      const response = redirectResponse(result.redirectUrl, 302, result.setCookies);
+      return result.mode === "sign_in" ? rememberMethod(request, response, provider) : response;
     }
   }
 
@@ -526,7 +545,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       await deleteSessionById(env.DB, active.session.user_id, active.session.id);
     }
     if (acceptsHtml(request)) {
-      return redirectResponse("/", 303, [clearSessionCookie()]);
+      const next = sanitizeNextUrl(url.searchParams.get("next"), "/");
+      return redirectResponse(next === "/" ? "/" : `/?next=${encodeURIComponent(next)}`, 303, [clearSessionCookie()]);
     }
     return jsonResponse({ ok: true }, 200, { "set-cookie": clearSessionCookie() });
   }
@@ -556,7 +576,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     });
     const { setCookie } = await createSession(env.DB, cred.user_id, request);
     const nextUrl = sanitizeNextUrl(typeof body.next === "string" ? body.next : undefined, "/account");
-    return jsonResponse({ ok: true, redirect: nextUrl }, 200, { "set-cookie": setCookie });
+    return rememberMethod(request, jsonResponse({ ok: true, redirect: nextUrl }, 200, { "set-cookie": setCookie }), "passkey");
   }
 
   if (method === "POST" && url.pathname === "/api/passkeys/register/options") {

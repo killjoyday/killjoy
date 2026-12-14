@@ -5,8 +5,7 @@ import { clock, relative } from '../lib/format';
 import { href } from '../lib/route';
 import { api, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
 import { Confirm, Loading } from '../ui/common';
-
-const PRIVACY_URL = 'https://killjoy.day/privacy';
+import { SignInPrivacy } from '../ui/SignInPrivacy';
 
 function message(e: unknown): string {
   return e instanceof ApiError ? e.message : String(e);
@@ -45,21 +44,6 @@ function friendlyBlockedReason(reason: string | undefined): string {
     return 'Connect to the internet first to turn on sign-in.';
   }
   return 'Sign-in cannot be turned on from this device right now.';
-}
-
-function HowSignInWorks() {
-  return (
-    <details style={{ marginTop: '8px' }}>
-      <summary class="small muted">How this works</summary>
-      <p class="small muted measure" style={{ marginTop: '6px' }}>
-        Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. Locking with a
-        passkey encrypts that copy under your passkey so Killjoy can’t open it.{' '}
-        <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
-          Privacy
-        </a>
-      </p>
-    </details>
-  );
 }
 
 export function Account() {
@@ -342,13 +326,11 @@ function DeviceAccount() {
               {!info.has_account ? (
                 <section class="section" aria-labelledby="sign-in-start">
                   <div class="section-head">
-                    <h2 id="sign-in-start">Sign in</h2>
+                    <h2 id="sign-in-start">Sync this device</h2>
                   </div>
                   <div class="measure">
-                    <p class="muted">
-                      Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
-                    </p>
-                    <HowSignInWorks />
+                    <p>Sign in or create a free account. Local rules and screen time won’t carry over. Active local blocks must retire before you can sync.</p>
+                    <SignInPrivacy />
                     <div class="row" style={{ marginTop: '14px' }}>
                       <button
                         type="button"
@@ -364,7 +346,7 @@ function DeviceAccount() {
                         disabled={busy}
                         onClick={() => void startSignIn('join', false)}
                       >
-                        Use another device to sign in
+                        Sign in on another device
                       </button>
                     </div>
                   </div>
@@ -387,7 +369,7 @@ function DeviceAccount() {
                           Manage passkey lock
                         </a>
                       </div>
-                      <HowSignInWorks />
+                      <SignInPrivacy detailsOnly />
                     </div>
                   </section>
 
@@ -419,10 +401,7 @@ function DeviceAccount() {
                     <h2 id="turn-on-sign-in">Sign in</h2>
                   </div>
                   <div class="measure">
-                    <p class="muted">
-                      Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
-                    </p>
-                    <HowSignInWorks />
+                    <SignInPrivacy />
                     <div class="row" style={{ marginTop: '14px' }}>
                       <button
                         type="button"
@@ -438,7 +417,7 @@ function DeviceAccount() {
                         disabled={busy}
                         onClick={() => void startSignIn('attach', false)}
                       >
-                        Use another device to sign in
+                        Sign in on another device
                       </button>
                     </div>
                   </div>

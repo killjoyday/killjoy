@@ -550,7 +550,7 @@ async function main() {
       const appPage = await p2.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(p2.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Use another device to sign in" }).click();
+      await appPage.getByRole("button", { name: "Pair with another device" }).click();
       await appPage.getByRole("button", { name: "Join as a new person" }).click();
       await appPage.getByRole("heading", { name: "Join as a new person" }).waitFor({ timeout: 8_000 });
       await capturePage(appPage, "first-run-join-person");

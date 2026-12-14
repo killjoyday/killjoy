@@ -414,7 +414,6 @@ async function main() {
       }, "email verification code in /__dev/outbox");
 
       await authPage.fill("#verify-code", emailCode);
-      await authPage.click('#email-verify-form button[type="submit"]');
       await authPage.waitForURL("**/account", { timeout: 15_000 });
 
       await authPage.goto(linkUrl, { waitUntil: "domcontentloaded" });

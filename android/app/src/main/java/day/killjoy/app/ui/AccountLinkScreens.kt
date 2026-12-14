@@ -63,14 +63,14 @@ fun SignInPrivacyNote(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     Column(modifier) {
-        Quiet("Signing in keeps a copy of your account's keys with Killjoy so new devices can join.")
-        TextAction(if (expanded) "Hide details" else "How this works", color = colors.soft) {
+        Quiet("By default, Killjoy stores a copy of your keys to connect new devices and can read your synced data.")
+        TextAction(if (expanded) "Hide details" else "Privacy options", color = colors.soft) {
             expanded = !expanded
         }
         if (expanded) {
             Gap(6.dp)
             Quiet(
-                "Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. " +
+                "A passkey for sign-in doesn't lock your data. " +
                     "After signing in, you can lock your account with a passkey so Killjoy can't read it, or pair devices directly instead.",
             )
             TextAction("Privacy at killjoy.day/privacy", color = colors.soft) {
@@ -155,6 +155,9 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode, sameDevice: Boolean = tru
                     if (mode == AccountLinkMode.Attach) {
                         Killjoy.showBanner("Signed in. New devices can join your account by signing in.")
                         nav.back()
+                    } else if (current.purpose == AccountLinkPurposeView.ATTACH && !Setup.done(context)) {
+                        Killjoy.showBanner("Account ready. Finish setting up this phone to make your first rule.")
+                        nav.reset(Route.FirstRuleSetup)
                     } else {
                         val message = if (current.purpose == AccountLinkPurposeView.ATTACH) {
                             "Account ready. This phone is signed in."
@@ -499,22 +502,22 @@ fun AccountScreen(nav: Nav) {
                 Fact("Account", "This phone only")
                 Gap(12.dp)
                 Text(
-                    "Sign in to sync your rules and usage across your devices.",
+                    "Sync starts with the account’s rules and screen time. Rules and usage from this phone alone won’t carry over.",
                     style = KilljoyType.body,
                     color = colors.soft,
                 )
                 if (data.hasBlocks) {
                     Gap(8.dp)
-                    Quiet("Remove active local rules before signing in.")
+                    Quiet("You can sync once all local blocks have retired.")
                 }
                 Gap(14.dp)
                 SignInPrivacyNote()
                 Gap(16.dp)
-                PrimaryButton("Sign in", enabled = !data.hasBlocks) {
+                PrimaryButton("Sync this device", enabled = !data.hasBlocks) {
                     nav.go(Route.AccountLink(AccountLinkMode.SignIn))
                 }
                 Gap(4.dp)
-                TextAction("Use another device to sign in") { nav.go(Route.JoinAccount) }
+                TextAction("Pair with another device") { nav.go(Route.JoinAccount) }
                 TextAction("Sign in on another device instead", color = colors.soft) {
                     nav.go(Route.AccountLink(AccountLinkMode.SignIn, sameDevice = false))
                 }
@@ -559,7 +562,7 @@ fun AccountScreen(nav: Nav) {
                 TextAction("Manage passkey lock") {
                     openCustomTab(context, "${Killjoy.accountsBaseUrl()}/account")
                 }
-                TextAction(if (showPasskeyInfo) "Hide details" else "How this works", color = colors.soft) {
+                TextAction(if (showPasskeyInfo) "Hide details" else "Privacy options", color = colors.soft) {
                     showPasskeyInfo = !showPasskeyInfo
                 }
                 if (showPasskeyInfo) {

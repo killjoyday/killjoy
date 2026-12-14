@@ -71,44 +71,93 @@ function initSignInPage(main: HTMLElement): void {
     }
   }
 
-  const startForm = document.getElementById("email-start-form") as HTMLFormElement | null;
-  const verifyForm = document.getElementById("email-verify-form") as HTMLFormElement | null;
-  const emailInput = document.getElementById("signin-email") as HTMLInputElement | null;
-  const verifyEmail = document.getElementById("verify-email") as HTMLInputElement | null;
-  const codeInput = document.getElementById("verify-code") as HTMLInputElement | null;
+  const startForm = document.querySelector<HTMLFormElement>("#email-start-form")!;
+  const verifyForm = document.querySelector<HTMLFormElement>("#email-verify-form")!;
+  const email = document.querySelector<HTMLInputElement>("#signin-email")!;
+  const address = document.querySelector<HTMLInputElement>("#verify-email")!;
+  const code = document.querySelector<HTMLInputElement>("#verify-code")!;
+  const resend = document.querySelector<HTMLButtonElement>("#resend-code")!;
+  const change = document.querySelector<HTMLAnchorElement>("#change-email")!;
+  const methods = document.getElementById("signin-methods")!;
+  const step = document.getElementById("email-step")!;
+  const sendButton = startForm.querySelector("button")!;
+  const verifyButton = verifyForm.querySelector("button")!;
+  let timer: number | undefined;
 
-  startForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    showText("signin-error", null);
-    const email = emailInput?.value.trim() ?? "";
+  function showCode() {
+    methods.classList.add("hidden");
+    step.classList.remove("hidden");
+    document.getElementById("sent-address")!.textContent = address.value;
+    code.value = "";
+    code.focus();
+    const until = Date.now() + 30_000;
+    window.clearInterval(timer);
+    const update = () => {
+      const seconds = Math.ceil((until - Date.now()) / 1000);
+      resend.disabled = seconds > 0;
+      resend.textContent = seconds > 0 ? `Resend code in ${seconds}s` : "Resend code";
+      if (seconds <= 0) window.clearInterval(timer);
+    };
+    timer = window.setInterval(update, 1000);
+    update();
+  }
+  if (address.value) showCode();
+
+  change.addEventListener("click", (event) => {
+    event.preventDefault();
+    if (sendButton.disabled || verifyButton.disabled) return;
+    window.clearInterval(timer);
+    methods.classList.remove("hidden");
+    step.classList.add("hidden");
+    address.value = "";
+    email.focus();
+    email.select();
+  });
+
+  startForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (sendButton.disabled || verifyButton.disabled) return;
+    const target = address.value || email.value.trim();
+    const errorId = address.value ? "code-error" : "signin-error";
+    showText(errorId, null);
+    sendButton.disabled = resend.disabled = email.disabled = true;
     try {
-      const data = await apiJson<{ sent: boolean; message: string }>("/auth/email/start", {
+      await apiJson("/auth/email/start", {
         method: "POST",
-        body: JSON.stringify({ email, next: nextUrl }),
+        body: JSON.stringify({ email: target, next: nextUrl }),
       });
-      showText("email-status", data.message);
-      if (verifyEmail) verifyEmail.value = email;
-      verifyForm?.classList.remove("hidden");
-      codeInput?.focus();
+      address.value = target;
+      showCode();
     } catch (err) {
-      showText("signin-error", err instanceof Error ? err.message : "Could not send sign-in code.");
+      resend.disabled = false;
+      showText(errorId, err instanceof Error ? err.message : "Could not send sign-in code.");
+    } finally {
+      sendButton.disabled = email.disabled = false;
     }
   });
 
-  verifyForm?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    showText("signin-error", null);
+  code.addEventListener("input", () => {
+    code.value = code.value.replace(/[\s-]/g, "");
+    if (/^\d{6}$/.test(code.value)) verifyForm.requestSubmit();
+  });
+  verifyForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (sendButton.disabled || verifyButton.disabled) return;
+    showText("code-error", null);
+    verifyButton.disabled = code.readOnly = true;
+    verifyButton.textContent = "Checking…";
     try {
-      const data = await apiJson<{ ok: boolean; redirect: string }>("/auth/email/verify", {
+      const data = await apiJson<{ redirect: string }>("/auth/email/verify", {
         method: "POST",
-        body: JSON.stringify({
-          email: verifyEmail?.value ?? emailInput?.value ?? "",
-          code: codeInput?.value ?? "",
-        }),
+        body: JSON.stringify({ email: address.value, code: code.value }),
       });
       window.location.assign(data.redirect || "/account");
     } catch (err) {
-      showText("signin-error", err instanceof Error ? err.message : "Invalid or expired sign-in code.");
+      showText("code-error", err instanceof Error ? err.message : "Invalid or expired sign-in code.");
+      verifyButton.disabled = code.readOnly = false;
+      verifyButton.textContent = "Continue";
+      code.focus();
+      code.select();
     }
   });
 }
@@ -715,6 +764,37 @@ if (main) {
   const page = main.dataset.page;
   if (page === "signin") initSignInPage(main);
   else if (page === "account") initAccountPage(main);
-  else if (page === "link") initLinkPage(main);
+  else if (page === "link") {
+    initLinkPage(main);
+    const resume = document.getElementById("resume-setup");
+    if (resume) {
+      // An extension can finish in another tab. Return to the approval
+      // screen, leaving the decision to add the browser with the person.
+      const checkDevice = async (manual: boolean) => {
+        const account = await apiJson<{ bundle: unknown }>("/api/account").catch(() => null);
+        if (account?.bundle || (!account && manual)) window.location.reload();
+        else if (manual) showText("setup-status", "No device has connected yet. Check that you signed in with the same account.");
+      };
+      window.addEventListener("focus", () => void checkDevice(false));
+      resume.addEventListener("click", (event) => {
+        event.preventDefault();
+        void checkDevice(true);
+      });
+    }
+  } else if (page === "link-done") {
+    document.getElementById("return-extension")?.addEventListener("click", () => window.close());
+  } else if (page === "app-return") {
+    const params = new URLSearchParams(location.search);
+    const id = params.get("link") ?? "";
+    const code = params.get("code") ?? "";
+    history.replaceState(null, "", location.pathname);
+    const back = document.getElementById("android-return")!;
+    if (/^[a-z2-7]{26}$/.test(id) && /^[A-Za-z0-9_-]{32}$/.test(code)) {
+      back.classList.remove("hidden");
+      back.querySelector("button")!.addEventListener("click", () => {
+        location.assign(`intent://accounts.killjoy.day/app/return?link=${id}&code=${code}#Intent;scheme=https;package=day.killjoy;end`);
+      });
+    }
+  }
   else if (page === "agent-link") initAgentLinkPage(main);
 }

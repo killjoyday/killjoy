@@ -218,7 +218,7 @@ export async function handleOAuthCallback(
   provider: OAuthProvider,
   currentUserId: string | null,
   now = Date.now(),
-): Promise<{ redirectUrl: string; setCookies: string[] }> {
+): Promise<{ redirectUrl: string; setCookies: string[]; mode: OAuthStateRow["mode"] }> {
   const creds = provider === "google" ? config.google : config.github;
   if (!creds) {
     throw new HttpError("not_found", `${provider} sign-in is not configured`);
@@ -279,7 +279,7 @@ export async function handleOAuthCallback(
         .bind(randomId("id_"), currentUserId, provider, profile.subject, profile.email, now)
         .run();
     }
-    return { redirectUrl: "/account", setCookies };
+    return { redirectUrl: "/account", setCookies, mode: row.mode };
   }
 
   // Sign-in mode
@@ -305,5 +305,5 @@ export async function handleOAuthCallback(
 
   const { setCookie } = await createSession(db, userId, request, now);
   setCookies.push(setCookie);
-  return { redirectUrl: sanitizeNextUrl(row.next_url, "/account"), setCookies };
+  return { redirectUrl: sanitizeNextUrl(row.next_url, "/account"), setCookies, mode: row.mode };
 }

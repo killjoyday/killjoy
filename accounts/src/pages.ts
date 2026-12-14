@@ -77,79 +77,78 @@ export function renderSignInPage(opts: {
   nextUrl: string;
   error?: string | undefined;
   emailSentTo?: string | undefined;
+  lastMethod?: string | undefined;
+  destination?: string | undefined;
 }): string {
-  const nextQuery = opts.nextUrl && opts.nextUrl !== "/account" ? `?next=${encodeURIComponent(opts.nextUrl)}` : "";
-  const oauthButtons: string[] = [];
-  if (opts.config.google) {
-    oauthButtons.push(
-      `<a class="button full" href="/auth/google/start${nextQuery}">Continue with Google</a>`,
-    );
-  }
-  if (opts.config.github) {
-    oauthButtons.push(
-      `<a class="button full" href="/auth/github/start${nextQuery}">Continue with GitHub</a>`,
-    );
-  }
-
-  const errorBlock = opts.error
-    ? `<p class="error-text" role="alert">${escapeHtml(opts.error)}</p>`
-    : "";
-
-  const emailNotice = opts.emailSentTo
-    ? `<div class="notice" role="status">We sent a 6-digit sign-in code to your email address. It expires in 10 minutes.</div>`
-    : "";
-
-  const verifyStepClass = opts.emailSentTo ? "stack" : "stack hidden";
+  const nextQuery = opts.nextUrl !== "/account" ? `?next=${encodeURIComponent(opts.nextUrl)}` : "";
+  const methods = [
+    ...(opts.config.google ? ["google"] : []),
+    ...(opts.config.github ? ["github"] : []),
+    "email", "passkey",
+  ];
+  const last = opts.lastMethod;
+  if (last && methods.includes(last)) methods.unshift(...methods.splice(methods.indexOf(last), 1));
+  const actions = methods.map((method, index) => {
+    const style = index === 0 ? "button primary full" : "button full";
+    const hint = method === last ? ' <span class="small">(last used)</span>' : "";
+    switch (method) {
+      case "email":
+        return `
+          <form id="email-start-form" class="stack" method="post" action="/auth/email/start">
+            <input type="hidden" name="next" value="${escapeHtml(opts.nextUrl)}">
+            <label class="field">
+              <span>Email address${hint}</span>
+              <input type="email" name="email" id="signin-email" required autocomplete="email" value="${escapeHtml(opts.emailSentTo ?? "")}">
+            </label>
+            <button type="submit" class="${style}">Continue with email</button>
+          </form>`;
+      case "passkey":
+        return `<button type="button" id="passkey-signin-btn" class="${style}">Sign in with a passkey${hint}</button>`;
+      default:
+        return `<a class="${style}" href="/auth/${method}/start${nextQuery}">Continue with ${method === "google" ? "Google" : "GitHub"}${hint}</a>`;
+    }
+  });
 
   const body = `
-    <div class="page-head">
-      <h1>Sign in to Killjoy</h1>
-      <p>Sign in to connect your devices, or enter your email to start.</p>
-    </div>
-
-    <div class="stack-lg">
-      ${errorBlock}
-      <div id="signin-error" class="error-text hidden" role="alert" aria-live="polite"></div>
-
-      <div class="stack">
-        <button type="button" id="passkey-signin-btn" class="button primary full">Sign in with a passkey</button>
-        ${oauthButtons.join("\n        ")}
+    <section id="signin-methods" class="stack-lg${opts.emailSentTo ? " hidden" : ""}">
+      <div class="page-head">
+        <h1>Welcome to Killjoy</h1>
+        <p>Sign in or create a free account${opts.destination ? ` to continue on <strong>${escapeHtml(opts.destination)}</strong>` : ""}.</p>
       </div>
-
-      <hr class="divider">
-
-      <div class="stack">
-        <h2>Email sign-in code</h2>
-        ${emailNotice}
-        <div id="email-status" class="notice hidden" role="status" aria-live="polite"></div>
-
-        <form id="email-start-form" class="stack" method="post" action="/auth/email/start">
-          <input type="hidden" name="next" value="${escapeHtml(opts.nextUrl)}">
-          <label class="field">
-            <span>Email address</span>
-            <input type="email" name="email" id="signin-email" required autocomplete="email" value="${escapeHtml(opts.emailSentTo ?? "")}">
-          </label>
-          <div>
-            <button type="submit" class="button">Send sign-in code</button>
-          </div>
-        </form>
-
-        <form id="email-verify-form" class="${verifyStepClass}" method="post" action="/auth/email/verify">
-          <input type="hidden" name="email" id="verify-email" value="${escapeHtml(opts.emailSentTo ?? "")}">
-          <label class="field">
-            <span>6-digit sign-in code</span>
-            <input type="text" name="code" id="verify-code" inputmode="numeric" pattern="[0-9\\s-]{6,9}" autocomplete="one-time-code" required placeholder="000000">
-          </label>
-          <div>
-            <button type="submit" class="button primary">Verify sign-in code</button>
-          </div>
-        </form>
+      <div id="signin-error" class="error-text${opts.error && !opts.emailSentTo ? "" : " hidden"}" role="alert">${!opts.emailSentTo ? escapeHtml(opts.error ?? "") : ""}</div>
+      <div class="stack">${actions.join("")}</div>
+      <div class="small muted stack">
+        <p>By default, Killjoy stores a copy of your keys to connect new devices and can read your synced data.</p>
+        <details class="more">
+          <summary>Privacy options</summary>
+          <p>Signing in with a passkey doesn’t lock your data. You can turn on Passkey lock in Account so Killjoy can’t read it, or pair devices directly without signing in. <a href="https://killjoy.day/privacy" target="_blank" rel="noopener">Privacy policy</a></p>
+        </details>
       </div>
-    </div>
+    </section>
+    <section id="email-step" class="stack-lg${opts.emailSentTo ? "" : " hidden"}">
+      <div class="page-head">
+        <h1>Check your email</h1>
+        <p id="email-status" role="status">We sent a six-digit code to <strong id="sent-address">${escapeHtml(opts.emailSentTo ?? "")}</strong>. It expires in 10 minutes.</p>
+        <p class="small">You can also open the link in the email in this browser.</p>
+      </div>
+      <form id="email-verify-form" class="stack" method="post" action="/auth/email/verify">
+        <input type="hidden" name="next" value="${escapeHtml(opts.nextUrl)}">
+        <input type="hidden" name="email" id="verify-email" value="${escapeHtml(opts.emailSentTo ?? "")}">
+        <label class="field">
+          <span>6-digit sign-in code</span>
+          <input type="text" name="code" id="verify-code" inputmode="numeric" pattern="[0-9\\s\\-]{6,12}" autocomplete="one-time-code" required placeholder="000000" aria-describedby="code-error">
+        </label>
+        <div id="code-error" class="error-text${opts.emailSentTo && opts.error ? "" : " hidden"}" role="alert">${opts.emailSentTo ? escapeHtml(opts.error ?? "") : ""}</div>
+        <button type="submit" class="button primary full">Continue</button>
+      </form>
+      <div class="spread small">
+        <button type="submit" form="email-start-form" class="link-button" id="resend-code">Resend code</button>
+        <a href="/${nextQuery}" id="change-email">Change email</a>
+      </div>
+    </section>
   `;
-
   return layout({
-    title: "Sign in",
+    title: opts.emailSentTo ? "Check your email" : "Welcome to Killjoy",
     page: "signin",
     signedIn: false,
     body,
@@ -205,6 +204,22 @@ export function renderEmailConfirmPage(opts: {
     body,
     includeScript: false,
   });
+}
+
+function deviceSetup(link?: LinkRow): string {
+  return `
+    <div class="stack">
+      <p>Your sign-in is ready. Install Killjoy where you want your rules to apply, then sign in there with the same account.</p>
+      <div class="row">
+        <a class="button" href="https://killjoy.day/android" target="_blank" rel="noopener">Get Android app</a>
+        <a class="button" href="https://killjoy.day/#get" target="_blank" rel="noopener">Get browser extension</a>
+      </div>
+      ${link ? `<p>Once your first device is connected, come back here to add this browser.</p>
+        <a class="button primary" id="resume-setup" href="/link/${escapeHtml(link.id)}">I’ve connected a device</a>
+        <p id="setup-status" class="small muted hidden" role="status"></p>
+        <p class="small muted">If the request expires, <a href="https://app.killjoy.day/">restart dashboard sign-in</a>.</p>`
+        : '<a href="https://app.killjoy.day/">Open the dashboard after setup</a>'}
+    </div>`;
 }
 
 export function renderAccountPage(opts: {
@@ -285,9 +300,7 @@ export function renderAccountPage(opts: {
 
   let bundleSection = "";
   if (!opts.bundle) {
-    bundleSection = `
-      <p class="muted">No Killjoy account is set up here yet. Sign in on a phone or computer running Killjoy to start one.</p>
-    `;
+    bundleSection = deviceSetup();
   } else if (opts.bundle.mode === "service") {
     const passkeyPicker =
       prfPasskeys.length > 1
@@ -318,11 +331,11 @@ export function renderAccountPage(opts: {
                <p class="muted small">Your browser encrypts your account’s keys under your passkey before saving them here, so Killjoy cannot open them or read your account data. You will need that passkey whenever you add a new device.</p>
              </details>
            </div>`
-        : `<p class="small muted">Add a compatible passkey above to lock your account so Killjoy can’t read it.</p>`;
+        : `<p class="small muted">Add a compatible passkey under Ways to sign in, then turn on the lock here so Killjoy can’t read your account.</p>`;
 
     bundleSection = `
       <div class="stack">
-        <p class="muted">Killjoy keeps a copy of your account’s keys so new devices can join by signing in.</p>
+        <p class="muted">Killjoy stores a copy of your keys to connect new devices and can read your synced data.</p>
         ${switchControls}
       </div>
     `;
@@ -420,6 +433,13 @@ export function renderAccountPage(opts: {
 
     <section class="section">
       <div class="section-head">
+        <h2>${opts.bundle ? "Account lock" : "Set up your first device"}</h2>
+      </div>
+      ${bundleSection}
+    </section>
+
+    <section class="section">
+      <div class="section-head">
         <h2>Ways to sign in</h2>
         <p>Keep at least one active</p>
       </div>
@@ -463,13 +483,6 @@ export function renderAccountPage(opts: {
           </div>
         </form>
       </div>
-    </section>
-
-    <section class="section">
-      <div class="section-head">
-        <h2>Account lock</h2>
-      </div>
-      ${bundleSection}
     </section>
 
     <section class="section" id="connections-section">
@@ -651,11 +664,13 @@ export function renderAppReturnPage(): string {
     title: "Return to Killjoy",
     page: "app-return",
     signedIn: false,
-    includeScript: false,
     body: `
       <div class="page-head">
         <h1>Signed in</h1>
         <p>Go back to the Killjoy app to finish setting up this phone.</p>
+      </div>
+      <div id="android-return" class="hidden">
+        <button class="button primary" type="button">Return to Killjoy</button>
       </div>
     `,
   });
@@ -666,11 +681,13 @@ export function renderLinkDonePage(): string {
     title: "Signed in",
     page: "link-done",
     signedIn: false,
-    includeScript: false,
     body: `
       <div class="page-head">
         <h1>Signed in</h1>
-        <p>You can close this tab if it does not close on its own.</p>
+        <p>You can close this tab if it does not close on its own. If Killjoy is still waiting, restart sign-in in the extension.</p>
+      </div>
+      <div>
+        <button class="button primary" type="button" id="return-extension">Return to Killjoy</button>
       </div>
     `,
   });
@@ -683,6 +700,7 @@ export function renderLinkPage(opts: {
   bundle: BundleRow | null;
   /** When the browser's session began. */
   sessionCreatedAt: number;
+  returning: boolean;
 }): string {
   if (!opts.link) {
     return layout({
@@ -742,7 +760,9 @@ export function renderLinkPage(opts: {
   // then hand that sign-in the keys to the account the device is about to make.
   // An older session gets the button, beside the address it is signed in as.
   const signedInForThis = opts.sessionCreatedAt > opts.link.created_at;
-  const autoApprove = sameDevice && newAccount && !alreadyAnswered && signedInForThis;
+  // A returning browser may have picked the wrong identity. Let the person
+  // switch before making a second, empty account.
+  const autoApprove = sameDevice && newAccount && !alreadyAnswered && signedInForThis && !opts.returning;
 
   let heading: string;
   let title: string;
@@ -766,14 +786,9 @@ export function renderLinkPage(opts: {
     `;
   } else if (!isAttach) {
     if (!hasBundle) {
-      heading = `Sign in on ${displayName}`;
+      heading = "Set up your first device";
       title = heading;
-      actionArea = `
-        <div class="notice warn">
-          There is no Killjoy account here yet, and ${escapeHtml(displayName)} can only join an existing one. Sign in on a phone or computer running Killjoy first to create your account.
-        </div>
-        <p><a class="button" href="/account">Go to account</a></p>
-      `;
+      actionArea = deviceSetup(opts.link);
     } else {
       heading = `Add ${displayName} to your Killjoy account?`;
       title = `Add ${displayName}`;
@@ -788,6 +803,7 @@ export function renderLinkPage(opts: {
           : `Add ${displayName}`;
       actionArea = `
         <div class="stack">
+          <p>${opts.link.kind === "device" ? "Your rules and screen time will sync with this device." : "You’ll be able to see your screen time and manage rules in this browser."}</p>
           ${modeHint}
           <div>
             <button type="button" id="link-approve-btn" class="button primary">${escapeHtml(btnText)}</button>
@@ -802,9 +818,10 @@ export function renderLinkPage(opts: {
     showCheckCode = !sameDevice;
     actionArea = `
       <div class="stack">
-        <p>There is no Killjoy account here yet, so continuing starts a new one on ${escapeHtml(displayName)}.</p>
+        <p>This sign-in has no devices yet. Continuing starts a new account on ${escapeHtml(displayName)}.</p>
+        <p class="small muted">Already have rules? Switch to the account you used on your other device.</p>
         <div>
-          <button type="button" id="link-approve-btn" class="button primary">Set up ${escapeHtml(displayName)}</button>
+          <button type="button" id="link-approve-btn" class="button primary">Create account on ${escapeHtml(displayName)}</button>
         </div>
       </div>
     `;
@@ -837,7 +854,7 @@ export function renderLinkPage(opts: {
       title = `Connect ${displayName}`;
       actionArea = `
         <div class="stack">
-          <p>This saves a copy of your account’s keys so new devices can join by signing in.</p>
+          <p>Killjoy will store a copy of your keys to connect new devices and will be able to read your synced data.</p>
           <div>
             <button type="button" id="link-approve-btn" class="button primary">Connect ${escapeHtml(displayName)}</button>
           </div>
@@ -864,6 +881,10 @@ export function renderLinkPage(opts: {
     <div class="page-head">
       <h1>${escapeHtml(heading)}</h1>
       ${opts.user.email ? `<p>Signed in as ${escapeHtml(opts.user.email)}</p>` : ""}
+      ${!alreadyAnswered && !autoApprove ? `
+        <form method="post" action="/auth/sign-out?next=${encodeURIComponent("/link/" + opts.link.id)}">
+          <button type="submit" class="link-button small">Switch accounts</button>
+        </form>` : ""}
     </div>
 
     <div class="stack-lg">

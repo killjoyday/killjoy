@@ -495,7 +495,7 @@ test('account screen shows sign-in status, uses same-device return by default, a
   await open(page, 'account');
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   await expect(page.getByText('Signed in on devices only (pairing)')).toBeVisible();
-  await expect(page.getByText(/keeps a copy of your account’s keys with Killjoy/i)).toBeVisible();
+  await expect(page.getByText(/can read your synced data/i)).toBeVisible();
 
   // Same-device sign-in shows no check code and offers the other-device fallback.
   const popupPromise = context.waitForEvent('page');
