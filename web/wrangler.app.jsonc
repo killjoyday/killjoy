@@ -13,6 +13,7 @@
   // The page's only address is https://app.killjoy.day. A browser keeps what it joined with under
   // the address it joined at, so don't move it.
   "workers_dev": false,
+  // CI promotes Worker versions only. Apply domain changes separately with route permissions.
   "routes": [{ "pattern": "app.killjoy.day", "custom_domain": true }],
   "assets": {
     "directory": "./build-app"

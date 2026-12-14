@@ -13,11 +13,9 @@ on:
       rollback:
         description: Restore a previous Worker version UUID instead of deploying
         type: string
-  workflow_call:
-    inputs:
-      target:
+      sha:
+        description: Expected main commit when dispatched by Release
         type: string
-        required: true
 permissions:
   contents: read
   actions: read
@@ -43,9 +41,14 @@ jobs:
           TARGET: ${{ inputs.target }}
           ROLLBACK: ${{ inputs.rollback }}
           FULL: ${{ github.event_name != 'workflow_run' }}
+          EXPECTED: ${{ inputs.sha }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
+          if [[ -n "$EXPECTED" && "$GITHUB_SHA" != "$EXPECTED" ]]; then
+            echo "main moved since release verification" >&2
+            exit 1
+          fi
           if [[ -z "$ROLLBACK" ]]; then
             run=$(bash scripts/ci/verified-run.sh)
             run=${SOURCE_RUN:-$run}
@@ -122,7 +125,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: python3 scripts/ci/deploy.py
+        run: |
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing account ID in production environment}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing API token in production environment}"
+          python3 scripts/ci/deploy.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

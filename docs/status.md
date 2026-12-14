@@ -6,7 +6,7 @@ Updated as work lands. Newest first.
 
 - **Static Worker deployments**. The dashboard and website promote a specific uploaded version and verify the version serving traffic. This keeps domain management outside the deployment token’s permissions.
 
-- **CI and release automation**. [The release guide](releases.md) covers the aggregate merge check, nightly tests, local Android signing, GitHub pre-releases, Play Alpha and Chrome promotion, Cloudflare approvals and rollback. Release status reads the stores and live endpoints daily. Automatic site and dashboard deployment requires environment credentials and the AUTO_DEPLOY switch.
+- **CI and release automation**. [The release guide](releases.md) covers the aggregate merge check, nightly tests, local Android signing, GitHub pre-releases, Play Alpha and Chrome promotion, Cloudflare approvals and rollback. Release status reads the stores and live endpoints daily. Automatic site and dashboard deployment is enabled. Release dispatches Deploy on the verified commit so credentials stay in the target environment.
 
 - **Setup and rule improvements released**. The hosted dashboard and the GitHub pre-releases [Android 0.2.3](https://github.com/killjoyday/killjoy/releases/tag/android-v0.2.3) and [extension 0.1.4](https://github.com/killjoyday/killjoy/releases/tag/extension-v0.1.4) are built from `a7af4a8`. Play confirmed version code 5 on closed Alpha. Chrome accepted 0.1.4 for review with automatic publication. Firefox remains a temporary install.
 
