@@ -22,6 +22,10 @@ Updated as work lands. Newest first.
 
 - **iPhone** ([setup and acceptance checklist](../ios/README.md)) supports standalone use or pairing and one scheduled block of locally selected apps. The SwiftUI app and Device Activity monitor share the Rust interval check. The shield extensions explain the restriction and close the blocked app. General rule enforcement, usage reporting and continuous background sync are unavailable. Physical Screen Time enforcement, signing and TestFlight remain unverified.
 
+- **Mac desktop**. `killjoyd` uses `killjoy-macos` for foreground bundle IDs, idle time and app blocks in a signed-in Mac session. A native helper asks before installing the user's login agent. The shared Electron window and `killjoy service` use that same helper. Blocks hide the app, preserving open work even when a rule requests closing. There is no device lockout or tamper resistance. See [Mac setup and verification](../packaging/macos/README.md) for packaging, capability limits and the hardware checks still needed. Distribution signing and notarisation remain outstanding.
+  - [macOS 15 on Apple silicon](https://github.com/killjoyday/killjoy/actions/runs/49013555296) passed at `2a06311` with the shared Electron sources at `ee335d5`. Ten Rust tests passed. The runner loaded a disposable LaunchAgent, checked the daemon and CLI, observed the fixture’s bundle ID and idle reading, hid it under a real rule, verified the receipt and brought back the same process after retirement. The ad-hoc signed Electron app opened Rules and quit with the daemon still running. The consent dialogs, a complete idle interval, logout, sleep, updates, Intel and Developer ID distribution still need testing.
+  - On the Linux builder, 193 tests passed across the API, CLI, daemon, Linux, Mac and Windows crates. One manual fixture generator was ignored. These Windows tests exercise portable code only.
+
 - **Android closed test**: The static site now has an `/android` page for joining the Google Group, opting in on Google Play and testing a first rule for at least 14 consecutive days. It uses the Killjoy face while the film awaits clearance. The home page now links directly to the beta from Get Killjoy, explains the connector and its permissions, and links to the MIT-licensed source. Checked both hero states and the mobile signup path locally and on killjoy.day. Deployed both pages to `killjoy-site` (commits `bce003e` and `ea58e4c`, Worker version `03ae6eee-f42c-4863-8962-0d447de6d58e`). Google requires sign-in to verify enrollment.
 
 ## 2026-12-09
@@ -165,4 +169,4 @@ Updated as work lands. Newest first.
 
 ## Not started
 
-macOS, router and DNS enforcement, payments, key recovery, a remote MCP endpoint for agents.
+Router and DNS enforcement, payments, key recovery, a remote MCP endpoint for agents.

@@ -1,6 +1,6 @@
 [package]
 name = "killjoyd"
-description = "The Killjoy service for Linux desktops: the device node with the Linux platform, serving the local API on a Unix socket."
+description = "The Killjoy service for Linux and macOS desktops: the device node, serving the local API on a Unix socket."
 version.workspace = true
 edition.workspace = true
 # File::try_lock, for the one-instance-per-data-directory lock.
@@ -24,7 +24,6 @@ chrono-tz.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 killjoy-api = { workspace = true, features = ["server"] }
-killjoy-linux.workspace = true
 killjoy-model.workspace = true
 killjoy-node.workspace = true
 killjoy-platform.workspace = true
@@ -34,6 +33,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+killjoy-linux.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+killjoy-macos = { path = "../killjoy-macos" }
 
 [dev-dependencies]
 killjoy-api = { workspace = true, features = ["server", "client"] }

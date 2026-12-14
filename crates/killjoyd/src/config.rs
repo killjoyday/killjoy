@@ -15,10 +15,12 @@ pub struct Args {
     /// missing default file is fine, a missing named one is an error.
     #[arg(long, env = "KILLJOY_CONFIG", value_name = "PATH")]
     pub config: Option<PathBuf>,
-    /// Where the node keeps its database. Default $XDG_DATA_HOME/killjoy.
+    /// Where the node keeps its database. Default $XDG_DATA_HOME/killjoy,
+    /// or ~/Library/Application Support/Killjoy/data on Mac without XDG.
     #[arg(long, env = "KILLJOY_DATA_DIR", value_name = "DIR")]
     pub data_dir: Option<PathBuf>,
-    /// The local API socket. Default $XDG_RUNTIME_DIR/killjoy/killjoy.sock.
+    /// The local API socket. Default $XDG_RUNTIME_DIR/killjoy/killjoy.sock,
+    /// or ~/Library/Application Support/Killjoy/run/killjoy.sock on Mac without XDG.
     #[arg(long, env = "KILLJOY_SOCKET", value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// This device's name on the account. Default the host name.
@@ -114,7 +116,7 @@ pub struct Environment {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub host_name: Option<String>,
     pub zone: Option<String>,
-    pub default_guard_socket_exists: bool,
+    pub default_guard_socket: Option<PathBuf>,
 }
 
 impl Environment {
@@ -132,7 +134,11 @@ impl Environment {
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             host_name: host_name(),
             zone: system_zone(),
-            default_guard_socket_exists: Path::new(killjoy_linux::DEFAULT_GUARD_SOCKET).exists(),
+            #[cfg(not(target_os = "macos"))]
+            default_guard_socket: Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
+                .filter(|path| path.exists()),
+            #[cfg(target_os = "macos")]
+            default_guard_socket: None,
         }
     }
 
@@ -142,10 +148,15 @@ impl Environment {
             .or_else(|| self.home.as_ref().map(|h| h.join(".config")))
     }
 
-    fn data_home(&self) -> Option<PathBuf> {
-        self.xdg_data_home
-            .clone()
-            .or_else(|| self.home.as_ref().map(|h| h.join(".local/share")))
+    fn data_dir(&self) -> Option<PathBuf> {
+        if let Some(dir) = &self.xdg_data_home {
+            return Some(dir.join("killjoy"));
+        }
+        let home = self.home.as_ref()?;
+        #[cfg(target_os = "macos")]
+        return Some(home.join("Library/Application Support/Killjoy/data"));
+        #[cfg(not(target_os = "macos"))]
+        Some(home.join(".local/share/killjoy"))
     }
 }
 
@@ -165,8 +176,7 @@ impl Config {
         let data_dir = match args.data_dir.clone().or(file.data_dir) {
             Some(dir) => dir,
             None => env
-                .data_home()
-                .map(|d| d.join("killjoy"))
+                .data_dir()
                 .context("no data directory: set XDG_DATA_HOME or HOME, or pass --data-dir")?,
         };
         let socket = match args.socket.clone().or(file.socket) {
@@ -175,6 +185,7 @@ impl Config {
                 .xdg_runtime_dir
                 .as_ref()
                 .map(|d| d.join("killjoy/killjoy.sock"))
+                .or_else(|| killjoy_api::loopback::platform_socket(env.home.as_deref()))
                 .context("no socket path: set XDG_RUNTIME_DIR, or pass --socket")?,
         };
         let device_name = args
@@ -183,7 +194,7 @@ impl Config {
             .or(file.device_name)
             .or_else(|| env.host_name.clone())
             .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "linux".to_owned());
+            .unwrap_or_else(|| std::env::consts::OS.to_owned());
         let zone = args.zone.clone().or(file.zone).or_else(|| env.zone.clone());
         if let Some(zone) = &zone {
             if zone.parse::<chrono_tz::Tz>().is_err() {
@@ -215,10 +226,8 @@ impl Config {
             None
         } else if let Some(path) = file.guard_socket {
             Some(absolute(path)?)
-        } else if env.default_guard_socket_exists {
-            Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
         } else {
-            None
+            env.default_guard_socket.clone()
         };
         let accounts_url = args
             .accounts_url
@@ -302,7 +311,7 @@ mod tests {
             xdg_runtime_dir: Some(dir.join("run")),
             host_name: Some("desk".into()),
             zone: Some("Australia/Melbourne".into()),
-            default_guard_socket_exists: false,
+            default_guard_socket: None,
         }
     }
 
@@ -310,9 +319,16 @@ mod tests {
     fn defaults_follow_the_xdg_directories() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::resolve(&Args::default(), &env(dir.path())).unwrap();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             config.data_dir,
             dir.path().join("home/.local/share/killjoy")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            config.data_dir,
+            dir.path()
+                .join("home/Library/Application Support/Killjoy/data")
         );
         assert_eq!(config.socket, dir.path().join("run/killjoy/killjoy.sock"));
         assert_eq!(config.device_name, "desk");
@@ -330,14 +346,11 @@ mod tests {
     fn guard_socket_follows_precedence_and_auto_detect() {
         let dir = tempfile::tempdir().unwrap();
         let mut e = env(dir.path());
-        e.default_guard_socket_exists = true;
+        e.default_guard_socket = Some(dir.path().join("guard.sock"));
 
         // Auto-detects default socket when present.
         let detected = Config::resolve(&Args::default(), &e).unwrap();
-        assert_eq!(
-            detected.guard_socket,
-            Some(PathBuf::from(killjoy_linux::DEFAULT_GUARD_SOCKET))
-        );
+        assert_eq!(detected.guard_socket, e.default_guard_socket);
 
         // `guard = false` in file disables it.
         std::fs::create_dir_all(dir.path().join("config/killjoy")).unwrap();
@@ -470,6 +483,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn without_a_runtime_directory_the_socket_must_be_named() {
         let dir = tempfile::tempdir().unwrap();
         let mut env = env(dir.path());
