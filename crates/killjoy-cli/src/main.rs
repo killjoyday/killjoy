@@ -10,6 +10,7 @@ mod mcp;
 mod native_host;
 mod open;
 mod parse;
+#[cfg_attr(target_os = "macos", path = "mac_service.rs")]
 mod service;
 
 use std::path::PathBuf;
@@ -25,7 +26,8 @@ use clap::{Args, Parser, Subcommand};
 )]
 pub struct Cli {
     /// The local API socket. Defaults to $KILLJOY_SOCKET, then
-    /// $XDG_RUNTIME_DIR/killjoy/killjoy.sock.
+    /// $XDG_RUNTIME_DIR/killjoy/killjoy.sock, then on Mac to
+    /// ~/Library/Application Support/Killjoy/run/killjoy.sock.
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// Print the raw JSON response instead of text.
@@ -152,7 +154,7 @@ pub enum Command {
         #[arg(long)]
         detail: Option<String>,
     },
-    /// Install, remove or check the systemd user service that runs killjoyd.
+    /// Install, remove or check the login service that runs killjoyd.
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
@@ -219,6 +221,18 @@ pub enum Command {
     },
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Ask to run the bundled killjoyd at login.
+    Install,
+    /// Stop the agent and remove it from login. Data is kept.
+    Uninstall,
+    /// Check the login agent and the local API separately.
+    Status,
+}
+
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommand {
     /// Write the systemd user unit for killjoyd, then enable and start it.

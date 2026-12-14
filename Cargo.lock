@@ -1601,6 +1601,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "killjoy-macos"
+version = "0.1.0"
+dependencies = [
+ "killjoy-model",
+ "killjoy-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "killjoy-model"
 version = "0.1.0"
 dependencies = [
@@ -1742,6 +1754,7 @@ dependencies = [
  "futures-util",
  "killjoy-api",
  "killjoy-linux",
+ "killjoy-macos",
  "killjoy-model",
  "killjoy-node",
  "killjoy-platform",
