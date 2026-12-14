@@ -2,7 +2,9 @@
 
 export function ext(): typeof chrome {
   const g = globalThis as unknown as { browser?: typeof chrome; chrome?: typeof chrome };
-  return g.browser ?? g.chrome!;
+  // These wrappers use callbacks. Firefox exposes them under chrome,
+  // while its browser namespace rejects the extra callback argument.
+  return g.chrome ?? g.browser!;
 }
 
 export async function isAllowedIncognitoAccess(): Promise<boolean> {

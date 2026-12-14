@@ -87,6 +87,17 @@ fn after(at: TimeMs, seconds: f64) -> TimeMs {
     })
 }
 
+/// When a growing seconds count reaches the comparison boundary. A strict
+/// "over" needs one more millisecond than "at least" or "under".
+pub(crate) fn crossing(at: TimeMs, remaining: f64, cmp: Cmp) -> TimeMs {
+    let boundary = after(at, remaining);
+    if cmp == Cmp::Over {
+        boundary.plus(1)
+    } else {
+        boundary
+    }
+}
+
 /// Whether to send a contribution now, and if not, when to look again.
 ///
 /// With `u` the unsent part (`value` minus what was last sent), `H` the
@@ -157,12 +168,7 @@ pub(crate) fn plan(sent: Option<&Sent>, r: &Reading) -> Plan {
         }
         // And this device reaches the limit on its own after `H`: wake then
         // so it blocks on time and the crossing goes out.
-        let cross = after(at, headroom);
-        wakes.push(if r.cmp == Cmp::Over {
-            cross.plus(1)
-        } else {
-            cross
-        });
+        wakes.push(crossing(at, headroom, r.cmp));
     }
     Plan {
         send: false,

@@ -165,6 +165,13 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<BrowserDecision, ApiError> {
         Err(ApiError::unavailable("browser endpoint not implemented"))
     }
+    /// `POST /browser/decide`.
+    async fn browser_decide(
+        &self,
+        _observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        Err(ApiError::unavailable("browser endpoint not implemented"))
+    }
     /// `POST /browser/heartbeat`.
     async fn browser_heartbeat(
         &self,

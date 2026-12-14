@@ -1246,6 +1246,16 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
 
+  if (message.type === "recheck_blocked_tab" && _sender.tab) {
+    const params = new URL(_sender.tab.url).searchParams;
+    const rule = state.rules.find(r => r.rule.id === params.get("rule"));
+    if (rule?.lifted && params.has("url")) {
+      void chrome.tabs.update(_sender.tab.id, { url: params.get("url") });
+    }
+    sendResponse({ lifted: Boolean(rule?.lifted) });
+    return false;
+  }
+
   if (message.type === "killjoy/mode") {
     sendResponse({
       mode: state.mode,

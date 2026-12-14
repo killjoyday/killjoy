@@ -52,23 +52,27 @@ export class DecisionCache {
     domain: string | null,
     section: string | null,
     decision: BrowserDecision
-  ): void {
+  ): boolean {
+    let changed = false;
     if (domain) {
       const key = keyFor(domain, section);
       if (decision.restrictions.length > 0) {
+        changed = JSON.stringify(this.restrictions.get(key)) !== JSON.stringify(decision.restrictions);
         this.restrictions.set(key, decision.restrictions);
       } else {
-        this.restrictions.delete(key);
+        changed = this.restrictions.delete(key);
       }
     }
     const service = decision.activity.service;
     if (service) {
       if (decision.hidden_sections && decision.hidden_sections.length > 0) {
+        changed ||= JSON.stringify(this.hiddenSections.get(service)) !== JSON.stringify(decision.hidden_sections);
         this.hiddenSections.set(service, [...decision.hidden_sections]);
       } else {
-        this.hiddenSections.delete(service);
+        changed = this.hiddenSections.delete(service) || changed;
       }
     }
+    return changed;
   }
 
   /**

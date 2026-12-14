@@ -110,8 +110,6 @@ function BlockPage() {
   const [status, setStatus] = useState<Status | null>(null);
   const [rule, setRule] = useState<RuleState | null>(null);
   const [missingEntry, setMissingEntry] = useState<MissingRules | null>(null);
-  const [lifted, setLifted] = useState(false);
-  const [liftedUntil, setLiftedUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const returnedRef = useRef(false);
   const recheckTriggeredRef = useRef(false);
@@ -129,7 +127,7 @@ function BlockPage() {
     }
   };
 
-  const triggerServiceRecheck = () => {
+  const triggerRecheck = () => {
     void sendRuntimeMessage<{ lifted?: boolean }>({ type: "recheck_blocked_tab" });
   };
 
@@ -137,10 +135,9 @@ function BlockPage() {
 
   const refreshLive = async () => {
     try {
-      const [s, rRes, dRes, relRes] = await Promise.all([
+      const [s, rRes, relRes] = await Promise.all([
         extApi.status().catch(() => null),
         extApi.rules().catch(() => null),
-        params.domain ? extApi.decide({ domain: params.domain }).catch(() => null) : Promise.resolve(null),
         isMissingRulesBlock ? extApi.releases().catch(() => null) : Promise.resolve(null),
       ]);
       if (s) setStatus(s);
@@ -156,18 +153,11 @@ function BlockPage() {
         params.ruleId && rRes
           ? rRes.rules.find((item) => item.rule.id === params.ruleId) ?? null
           : null;
-      if (found) {
-        setRule(found);
-        const isStillHolding =
-          found.retired === undefined && (found.in_force || found.unreadable) && !found.lifted;
-        if (!isStillHolding) {
-          setLifted(true);
-          setLiftedUntil(found.lifted_until ?? null);
-          returnToPage();
-        }
-      } else if (dRes && dRes.allowed && params.action !== "wait" && params.action !== "intent") {
-        setLifted(true);
-        returnToPage();
+      if (found) setRule(found);
+      // Only the background can check the saved URL, including its section
+      // and any overlapping blocks, against the current tab before returning.
+      if (!found || found.retired || found.lifted || (!found.in_force && !found.unreadable)) {
+        triggerRecheck();
       }
     } catch {
       // Keep showing the block page if API is momentarily unavailable.
@@ -193,11 +183,11 @@ function BlockPage() {
         onDown: () => {},
         onMessage: (msg) => {
           if (msg.kind === "rules" || msg.kind === "decision") {
-            triggerServiceRecheck();
+            triggerRecheck();
           }
         },
       });
-      const recheck = setInterval(triggerServiceRecheck, 15_000);
+      const recheck = setInterval(triggerRecheck, 15_000);
       return () => {
         stop();
         clearInterval(recheck);
@@ -234,7 +224,7 @@ function BlockPage() {
       if (mode !== "loading" && mode?.mode === "device") {
         void refreshLive();
       } else {
-        triggerServiceRecheck();
+        triggerRecheck();
       }
     }
   }, [now, effectiveEndsAt, mode]);
@@ -247,9 +237,9 @@ function BlockPage() {
   const waitAct = ruleActions.find((a): a is { do: "wait"; seconds: number } => a.do === "wait");
   const intentAct = ruleActions.find((a) => a.do === "intent");
   const isWaitMode =
-    !lifted && (params.action === "wait" || (params.action === null && !ruleActions.some((a) => a.do === "block" || a.do === "lock_out") && Boolean(waitAct)));
+    (params.action === "wait" || (params.action === null && !ruleActions.some((a) => a.do === "block" || a.do === "lock_out") && Boolean(waitAct)));
   const isIntentMode =
-    !lifted && (params.action === "intent" || (params.action === null && !ruleActions.some((a) => a.do === "block" || a.do === "lock_out") && Boolean(intentAct)));
+    (params.action === "intent" || (params.action === null && !ruleActions.some((a) => a.do === "block" || a.do === "lock_out") && Boolean(intentAct)));
   const waitSeconds = params.waitSeconds || waitAct?.seconds || 0;
 
   if (isDeviceMode && (isWaitMode || isIntentMode)) {
@@ -262,15 +252,12 @@ function BlockPage() {
         askWhy={isIntentMode}
         tz={tz}
         now={now}
-        onOpen={() => {
-          setLifted(true);
-          returnToPage();
-        }}
+        onOpen={returnToPage}
       />
     );
   }
 
-  const isLockOut = !lifted && ruleActions.some((a) => a.do === "lock_out");
+  const isLockOut = ruleActions.some((a) => a.do === "lock_out");
   const missingDeviceLabel = missingEntry ? missingEntry.name || "an unnamed device" : null;
   const displayName = isMissingRulesBlock
     ? missingDeviceLabel
@@ -327,81 +314,55 @@ function BlockPage() {
           <Mark />
         </div>
 
-        {lifted ? (
+        {isLockOut ? (
           <>
-            <h1>{targetText} is open.</h1>
-            {liftedUntil !== null ? (
-              <p class="block-reason">
-                Open until {clock(liftedUntil, tz)}, when the rule resumes.
-              </p>
-            ) : (
-              <p class="muted" style={{ marginTop: "8px" }}>
-                No active rules apply.
-              </p>
+            <h1 id="blocked-target">{blockHeading}</h1>
+            {effectiveEndsAt !== null && effectiveEndsAt > now && (
+              <Countdown ms={effectiveEndsAt - now} />
             )}
-            <div style={{ marginTop: "24px" }}>
-              <button
-                type="button"
-                class="button primary full"
-                onClick={returnToPage}
-              >
-                Open {params.domain ?? "page"}
-              </button>
-            </div>
+            <p class="block-rule-name">
+              Rule: <span id="rule-name">{displayName}</span>
+            </p>
+            {params.domain && <p class="block-target">{targetText}</p>}
           </>
         ) : (
           <>
-            {isLockOut ? (
-              <>
-                <h1 id="blocked-target">{blockHeading}</h1>
-                {effectiveEndsAt !== null && effectiveEndsAt > now && (
-                  <Countdown ms={effectiveEndsAt - now} />
-                )}
-                <p class="block-rule-name">
-                  Rule: <span id="rule-name">{displayName}</span>
-                </p>
-                {params.domain && <p class="block-target">{targetText}</p>}
-              </>
-            ) : (
-              <>
-                <h1 id="blocked-target">{blockHeading}</h1>
-                <p class="block-rule-name">
-                  Rule: <span id="rule-name">{displayName}</span>
-                </p>
-              </>
-            )}
-
-            <p class="block-reason" id="rule-reason">
-              {reasonText}
+            <h1 id="blocked-target">{blockHeading}</h1>
+            <p class="block-rule-name">
+              Rule: <span id="rule-name">{displayName}</span>
             </p>
-            <p class="block-ends num" id="ends-at">
-              {endsText}
-            </p>
-            {sentence && <p class="block-sentence">{sentence}</p>}
-
-            {isDeviceMode && rule?.way_through && (
-              <WayThroughSection
-                rule={rule}
-                wayState={rule.way_through}
-                tz={tz}
-                now={now}
-                onUsed={() => void refreshLive()}
-              />
-            )}
-
-            {params.originalUrl && (
-              <div class="block-url">
-                <span class="block-url-label">Saved address (returns automatically when the rule lifts)</span>
-                <code id="original-url">{params.originalUrl}</code>
-              </div>
-            )}
           </>
+        )}
+
+        <p class="block-reason" id="rule-reason">
+          {reasonText}
+        </p>
+        <p class="block-ends num" id="ends-at">
+          {endsText}
+        </p>
+        {sentence && <p class="block-sentence">{sentence}</p>}
+
+        {isDeviceMode && rule?.way_through && (
+          <WayThroughSection
+            rule={rule}
+            wayState={rule.way_through}
+            tz={tz}
+            now={now}
+            onUsed={() => void refreshLive()}
+          />
+        )}
+
+        {params.originalUrl && (
+          <div class="block-url">
+            <span class="block-url-label">Saved address (returns automatically when the rule lifts)</span>
+            <code id="original-url">{params.originalUrl}</code>
+          </div>
         )}
       </div>
 
       {/* Only render "View rule" / "View missing rules" in device mode (service
           mode keeps the block page free of any interactive buttons or links). */}
-      {isDeviceMode && !lifted && params.ruleId && (
+      {isDeviceMode && params.ruleId && (
         <footer class="block-footer">
           <button
             type="button"

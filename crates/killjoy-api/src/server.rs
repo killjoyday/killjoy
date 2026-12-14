@@ -182,6 +182,7 @@ pub(crate) fn router_with_shutdown(
         .route("/decide", get(decide))
         .route("/attestations", post(attest))
         .route("/browser/observation", post(browser_observation))
+        .route("/browser/decide", post(browser_decide))
         .route("/browser/heartbeat", post(browser_heartbeat))
         .route("/pairing/inspect", post(inspect_pairing))
         .route("/proposals", get(proposals))
@@ -605,6 +606,15 @@ async fn browser_observation(
     let obs = body(input)?;
     obs.check()?;
     s.backend.browser_observation(obs).await.map(Json)
+}
+
+async fn browser_decide(
+    State(s): State<AppState>,
+    input: Result<Json<BrowserObservation>, JsonRejection>,
+) -> ApiResult<BrowserDecision> {
+    let obs = body(input)?;
+    obs.check()?;
+    s.backend.browser_decide(obs).await.map(Json)
 }
 
 async fn browser_heartbeat(

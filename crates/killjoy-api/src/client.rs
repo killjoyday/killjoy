@@ -436,6 +436,13 @@ impl Client {
         self.post("/browser/observation", observation).await
     }
 
+    pub async fn browser_decide(
+        &self,
+        observation: &BrowserObservation,
+    ) -> Result<BrowserDecision, ClientError> {
+        self.post("/browser/decide", observation).await
+    }
+
     pub async fn browser_heartbeat(
         &self,
         heartbeat: &BrowserHeartbeat,

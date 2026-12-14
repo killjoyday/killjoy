@@ -1318,7 +1318,24 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
     assert_eq!(dec.activity.category.as_deref(), Some("video"));
     assert_eq!(dec.activity.section.as_deref(), Some("shorts"));
 
-    f.pass(2 * MINUTE).await;
+    f.pass(MINUTE).await;
+    // Checking a blocked page in another tab must leave YouTube in front.
+    let check = f
+        .node
+        .browser_decide(&BrowserObservation {
+            browser: "firefox".into(),
+            domain: Some("reddit.com".into()),
+            section: None,
+            title: None,
+            at: now,
+            incognito: false,
+            audible: false,
+            video: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(check.activity.service.as_deref(), Some("reddit"));
+    f.pass(MINUTE).await;
 
     // Switch desktop away from browser to notes; background browser navigation must NOT replace notes.
     f.front("org.example.notes").await;
@@ -3519,6 +3536,32 @@ async fn a_contribution_replaced_before_it_was_sent_leaves_the_engine() {
         .events;
     assert_eq!(contributions.len(), 1);
     assert!(pending < 40, "{pending} events were waiting");
+}
+
+#[tokio::test]
+async fn a_local_site_budget_wakes_at_the_limit_without_navigation_or_contributions() {
+    let f = fixture();
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Brief YouTube visit",
+            "target": { "any": [{ "service": "youtube" }] },
+            "when": { "aggregate": { "source": "target_seconds", "window": "day",
+                                     "scope": "local", "cmp": "at_least", "value": 4 } },
+            "action": [{ "do": "block", "close": true }],
+        })))
+        .await
+        .unwrap();
+    let mut events = f.node.watch();
+    f.front(YOUTUBE).await;
+    let deadline = f.clock.now().plus(4_000);
+    assert_eq!(f.next_change(), Some(deadline));
+    f.pass(1_000).await;
+    assert_eq!(f.next_change(), Some(deadline));
+    assert!(f.blocked_apps().is_empty());
+    f.wake().await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+    assert!(sent_contributions(&mut events).is_empty());
 }
 
 #[tokio::test]

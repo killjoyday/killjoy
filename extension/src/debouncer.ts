@@ -3,6 +3,7 @@
 // flushes on `recheck` or known-blocked sites.
 
 export interface ActivitySnapshot {
+  unfocused?: boolean;
   domain: string | null;
   section: string | null;
   title: string | null;
@@ -118,6 +119,7 @@ export class ActivityDebouncer {
 
 export function sameActivity(a: ActivitySnapshot, b: ActivitySnapshot): boolean {
   return (
+    a.unfocused === b.unfocused &&
     a.domain === b.domain &&
     a.section === b.section &&
     a.incognito === b.incognito &&

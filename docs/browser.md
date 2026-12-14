@@ -20,9 +20,10 @@ killjoy native-host (crates/killjoy-cli)
 killjoy-api server ──► killjoy-node (Tracker + Engine + Enforcer + Watch)
 ```
 
-- The extension makes **no network requests** of its own and loads no remote code. All communication goes through `runtime.connectNative("dev.mdbase.killjoy")` (or `killjoy` host name `net.killjoy.host` — concretely `day.killjoy.native_host`).
+- In service mode, the extension talks to the local service through `runtime.connectNative("day.killjoy.native_host")`. It loads no remote code.
 - `killjoy native-host` bridges:
   - Extension observations → `POST /v1/browser/observation` → returns `BrowserDecision`.
+  - Read-only tab checks → `POST /v1/browser/decide` → returns `BrowserDecision`.
   - Extension heartbeats → `POST /v1/browser/heartbeat` → returns `BrowserHeartbeatAck`.
   - Extension popup queries → `GET /v1/status`, `GET /v1/usage/summary`, `GET /v1/usage/detail`, `GET /v1/rules`.
   - Extension `intent` responses → `POST /v1/events` with type `app.browser/intent`.
@@ -126,10 +127,10 @@ For every `POST /v1/browser/observation`, return a `BrowserDecision` in the same
 
 ### 4. Handle `POST /v1/browser/heartbeat` and browser silence
 
-- On `POST /v1/browser/heartbeat`, update `BrowserState.last_heartbeat` and `last_heartbeat_at = Some(now)`, and return `BrowserHeartbeatAck { now }`.
-- Heartbeats arrive at extension startup and every **60 seconds**.
+- On `POST /v1/browser/heartbeat`, update `BrowserState.last_heartbeat` and `last_heartbeat_at = Some(now)`, and return `BrowserHeartbeatAck { now, can_decide: true }`.
+- Heartbeats arrive at extension startup and every **30 seconds**.
 - A focused browser is considered **extension-silent** when the desktop platform reports `app` with `catalog.is_browser(&app)` in front AND any of the following holds:
-  1. No heartbeat has been received for `canonical(&app)` within the silence window (default **150 seconds** — 2.5 missed heartbeats — or shorter if a rule specifies a shorter `on_silence.after_ms`).
+  1. No heartbeat has been received for `canonical(&app)` within the silence window (default **150 seconds** or shorter if a rule specifies a shorter `on_silence.after_ms`).
   2. The latest heartbeat has `enabled == false`.
   3. The latest heartbeat has `incognito_allowed == false`, AND the desktop window manager reports the browser is focused, AND the extension has reported no focused window / cleared observation (meaning the user is likely using a private/incognito window that the extension cannot see).
 - **Applying `on_silence` while a browser is in front and extension-silent:**
@@ -147,7 +148,19 @@ For every `POST /v1/browser/observation`, return a `BrowserDecision` in the same
 
 To make browser enforcement react promptly without polling:
 - `killjoy-node` must emit `WatchMessage::Rules` whenever a rule is added, retired, lifted, or crosses a scheduled/threshold transition (including when `Evaluation::next_change` triggers on `tick()`).
-- On receiving `recheck`, the extension immediately re-observes the active tab (bypassing its normal debounce) and re-evaluates any open block pages: if the original URL is now allowed, the block page automatically navigates back to it.
+- On startup, reconnect, a rule or decision change, and every 30 seconds, check the active tab of each window and all saved block pages. Activation, navigation and history changes also trigger a check. Each tab can have one request in flight. A newer navigation invalidates its result and queues another check. Before acting, read the tab again and retry if a navigation is pending or the URL has changed.
+
+### Tab decisions and usage
+
+Only the active tab of the focused window supplies usage. Deduplicating unchanged observations never suppresses a tab check. The browser device checks sites against its local engine. In service mode, `heartbeat_ack.can_decide` advertises that both host and daemon support the read-only request below. The host supplies the browser identity and replies with a normal `decision`.
+
+```json
+{"type":"decide","id":42,"domain":"youtube.com","section":"shorts","at":1796500000000}
+```
+
+The background reopens a saved URL only after checking the full decision for that address. A pass for one rule may leave another block in force. Older installations without the capability can still enforce the focused site via an observation. They keep saved pages blocked until the user revisits the site or updates the host and daemon. Checks in other windows can use known restrictions until focus changes. Private browsing adds no entries to the persistent decision cache.
+
+Local seconds limits schedule a node tick when a growing interval reaches the threshold, even on an unchanged page. This uses the same clock and interval tracking as shared limits and sends no contribution for a local limit.
 
 ## Muted video
 

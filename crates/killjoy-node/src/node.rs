@@ -1061,7 +1061,7 @@ impl Node {
             let mut delegated_to_browser = BTreeSet::new();
             let mut silence_notes: BTreeMap<RuleId, String> = BTreeMap::new();
             // A contribution held back, or this device's count reaching a
-            // shared limit, wakes the run loop, which ticks so the count is
+            // local or shared limit, wakes the run loop, which ticks so the count is
             // measured up to then.
             let mut next_change = match (evaluation.next_change, contribution_wake) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -4349,8 +4349,8 @@ impl Node {
 
     /// Computes the [`BrowserDecision`] (active restrictions with names,
     /// reasons, end times, and hidden sections) for a browser tab without
-    /// mutating desktop-extension sensor state. Used when the browser
-    /// extension runs `Node` itself as a standalone device.
+    /// mutating desktop-extension sensor state. Both the native host and
+    /// the browser's embedded node use this for read-only checks.
     pub async fn browser_decide(
         &self,
         observation: &BrowserObservation,
@@ -4420,17 +4420,7 @@ impl Node {
         if in_front {
             self.evaluate().await?;
         }
-        let st = self.state()?;
-        let engine_now = st.engine_now();
-        let facts = st.facts.clone();
-        Ok(browser::build_decision(
-            &st.engine,
-            &facts,
-            &engine_now,
-            &st.labeler,
-            &observation,
-            |rule| st.block_ends(rule, &facts, &engine_now),
-        ))
+        self.browser_decide(&observation).await
     }
 
     /// `POST /browser/heartbeat`: notes that the Killjoy browser extension is
@@ -4493,7 +4483,10 @@ impl Node {
             now
         };
         self.evaluate().await?;
-        Ok(BrowserHeartbeatAck { now })
+        Ok(BrowserHeartbeatAck {
+            now,
+            can_decide: true,
+        })
     }
 
     /// Prunes the rule engine and cleans up old history from the store now.

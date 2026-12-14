@@ -1734,8 +1734,17 @@ impl Backend for FakeBackend {
         &self,
         observation: BrowserObservation,
     ) -> Result<BrowserDecision, ApiError> {
-        let mut inner = self.called("browser_observation");
-        inner.browser_observations.push(observation.clone());
+        self.called("browser_observation")
+            .browser_observations
+            .push(observation.clone());
+        self.browser_decide(observation).await
+    }
+
+    async fn browser_decide(
+        &self,
+        observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        let inner = self.called("browser_decide");
 
         if let Some(decision) = inner
             .browser_decisions
@@ -1822,7 +1831,10 @@ impl Backend for FakeBackend {
     ) -> Result<BrowserHeartbeatAck, ApiError> {
         let mut inner = self.called("browser_heartbeat");
         inner.browser_heartbeats.push(heartbeat);
-        Ok(BrowserHeartbeatAck { now: inner.now() })
+        Ok(BrowserHeartbeatAck {
+            now: inner.now(),
+            can_decide: true,
+        })
     }
 
     async fn proposals(&self) -> Result<Proposals, ApiError> {
