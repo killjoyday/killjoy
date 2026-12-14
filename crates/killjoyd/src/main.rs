@@ -1,5 +1,5 @@
-//! `killjoyd`: the Killjoy service for Linux desktops. It opens the device node
-//! with the Linux platform, serves the local API on a Unix socket, and runs
+//! `killjoyd`: the Killjoy service for Unix desktops. It opens the device node
+//! with the desktop platform, serves the local API on a Unix socket, and runs
 //! until SIGTERM or SIGINT. See `docs/linux.md`.
 
 mod config;
@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
+#[cfg(not(target_os = "macos"))]
 use killjoy_linux::{BackendKind, LinuxPlatform};
 use killjoy_node::{Node, NodeConfig};
 use killjoy_platform::Platform;
@@ -87,7 +88,15 @@ async fn run(args: Args) -> Result<()> {
         .with_context(|| format!("creating {}", config.data_dir.display()))?;
     let _lock = lock_data_dir(&config.data_dir)?;
 
-    let platform = open_platform(&config.platform, config.guard_socket.as_deref()).await?;
+    #[cfg(target_os = "macos")]
+    let mut changes = None;
+    let platform = open_platform(
+        &config.platform,
+        config.guard_socket.as_deref(),
+        #[cfg(target_os = "macos")]
+        &mut changes,
+    )
+    .await?;
     let zone = match &config.zone {
         Some(zone) => zone.clone(),
         None => {
@@ -112,6 +121,24 @@ async fn run(args: Args) -> Result<()> {
     // The server binds the socket at once, and refuses if another server
     // answers there; that ends the service below.
     let (stop_tx, stop) = watch::channel(false);
+    #[cfg(target_os = "macos")]
+    if let Some(mut changes) = changes {
+        // The observer starts asynchronously. Don't leave a freshly started
+        // or recovered daemon without enforcement until the next 15 s tick.
+        let node = node.clone();
+        let mut stopping = stop.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stopping.changed() => break,
+                    result = changes.changed() => if result.is_err() { break; },
+                }
+                if let Err(error) = node.refresh_capabilities().await {
+                    tracing::warn!("couldn't refresh desktop capabilities: {error}");
+                }
+            }
+        });
+    }
     let server = tokio::spawn(dashboard::serve(
         config.socket.clone(),
         config.dashboard_port,
@@ -206,12 +233,23 @@ fn lock_data_dir(dir: &Path) -> Result<File> {
 async fn open_platform(
     choice: &PlatformChoice,
     guard_socket: Option<&Path>,
+    #[cfg(target_os = "macos")] changes: &mut Option<watch::Receiver<()>>,
 ) -> Result<Arc<dyn Platform>> {
     Ok(match choice {
         PlatformChoice::Scripted(dir) => {
             tracing::info!("using the scripted test platform in {}", dir.display());
             Arc::new(platform::Scripted::new(dir.clone())?)
         }
+        #[cfg(target_os = "macos")]
+        PlatformChoice::Desktop | PlatformChoice::DryRun => {
+            if guard_socket.is_some() {
+                anyhow::bail!("killjoy-guard is available only on Linux");
+            }
+            let mac = killjoy_macos::MacPlatform::new(*choice == PlatformChoice::DryRun)?;
+            *changes = Some(mac.changes());
+            Arc::new(mac)
+        }
+        #[cfg(not(target_os = "macos"))]
         PlatformChoice::Desktop | PlatformChoice::DryRun => {
             let mut linux = detect_linux_platform(guard_socket).await?;
             if *choice == PlatformChoice::DryRun {
@@ -243,6 +281,7 @@ async fn open_platform(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn detect_linux_platform(guard_socket: Option<&Path>) -> Result<LinuxPlatform> {
     let linux = LinuxPlatform::detect_with_guard(guard_socket.map(Path::to_path_buf)).await;
     if *linux.backend() != BackendKind::None {

@@ -14,6 +14,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Default local transport when the desktop has no XDG runtime directory.
+#[cfg(unix)]
+pub fn platform_socket(home: Option<&Path>) -> Option<PathBuf> {
+    home.filter(|_| cfg!(target_os = "macos"))
+        .map(|dir| dir.join("Library/Application Support/Killjoy/run/killjoy.sock"))
+}
+
 /// The port the service listens on by default.
 pub const DEFAULT_PORT: u16 = 47_310;
 

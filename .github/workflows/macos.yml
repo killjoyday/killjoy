@@ -1,0 +1,72 @@
+name: Mac desktop
+on:
+  push:
+    branches: [apple/macos, main]
+    paths: ['desktop/**', 'web/**', 'crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
+  pull_request:
+    paths: ['desktop/**', 'web/**', 'crates/**', 'Cargo.*', 'packaging/macos/**', '.github/workflows/macos.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Check AppKit helper
+        run: |
+          xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx13.0" crates/killjoy-macos/native/{main,Login}.swift -o "$RUNNER_TEMP/helper"
+          "$RUNNER_TEMP/helper" status
+          "$RUNNER_TEMP/helper" sample | jq -e 'type == "object"'
+      - run: rustup toolchain install 1.94.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: PROFILE=debug packaging/macos/stage.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
+      - run: cargo test --locked -p killjoyd --bin killjoyd
+      - run: cargo test --locked -p killjoy-macos
+      - run: packaging/macos/login-smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
+      - id: app
+        continue-on-error: true
+        run: packaging/macos/smoke.sh "$RUNNER_TEMP/Killjoy Desktop/bin"
+      # While the branches are separate, exercise a fixed sibling revision.
+      # A combined checkout always uses its own shell and web sources.
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        if: github.ref == 'refs/heads/apple/macos' && hashFiles('desktop/package.json') == ''
+        with:
+          ref: ee335d590b7f0878ffde870d6e10592d35e92921
+          path: electron-ci
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d
+        with:
+          version: 11
+      - name: Assemble and open the shared desktop when present
+        run: |
+          root=$PWD
+          if test -d electron-ci; then cd electron-ci; fi
+          if ! test -f desktop/package.json; then
+            echo "::notice::Electron sources absent. Only native checks ran."
+            exit 0
+          fi
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          cd desktop
+          npm ci
+          cp -R "$RUNNER_TEMP/Killjoy Desktop/bin" native
+          "$root/packaging/macos/package.sh" "$PWD"
+          node "$root/packaging/macos/electron-smoke.cjs"
+      - name: Require the native app check
+        if: steps.app.outcome == 'failure'
+        run: exit 1

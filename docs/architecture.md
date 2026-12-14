@@ -2,7 +2,7 @@
 
 ```
             ┌────────────────────────── device ──────────────────────────┐
-            │  platform (killjoy-linux, android/)                           │
+            │  platform (Linux, Windows, macOS, Android)                    │
             │     observes usage, enforces actions                       │
             │              │ killjoy-platform traits                        │
             │  killjoy-node ──┼── killjoy-engine   rule evaluation (pure)      │
@@ -29,12 +29,13 @@
 | `killjoy-platform` | Traits a platform implements: observing activity and enforcing actions. | `killjoy-model` |
 | `killjoy-linux` | Linux implementation of `killjoy-platform`. | `killjoy-platform` |
 | `killjoy-api` | The local API: its request and response types, the `Backend` trait, the Unix-socket server (named pipe on Windows), the loopback server and the client. | `killjoy-model`, `killjoy-engine` |
+| `killjoy-macos` | Bundle and idle observations, verified app hiding and the native login helper. See [Mac packaging](../packaging/macos/README.md). | `killjoy-platform` |
 | `killjoy-windows` | Windows implementation of `killjoy-platform`, plus the named-pipe local API and a foreground service binary. See `docs/windows.md`. | `killjoy-platform` |
 | `killjoy-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and usage derived from devices' observed intervals, and the local API's read views (rules with their state, progress and explanation, usage, devices, events, proposals). No I/O; events come through a `History` trait. | `killjoy-model`, `killjoy-crypto`, `killjoy-engine`, `killjoy-api`, `killjoy-catalog` |
 | `killjoy-web` | The web app's account in the browser, compiled to WebAssembly: events the SDK verified and decrypted, held in memory and read through `killjoy-view`. See `docs/web-app.md`. | `killjoy-view` |
 | `killjoy-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`, serving its reads through `killjoy-view`. | all of the above except `killjoy-web` |
 | `killjoy-ffi` | UniFFI bindings over `killjoy-node` for Kotlin and, later, Swift: status, usage, rules and the rule editor's drafts, pairing, admitting apps and agents with a grant, clients' access in words, and the proposals inbox. | `killjoy-node` |
-| `killjoyd` | The Linux service: the node on `killjoy-linux`, serving the local API on a Unix socket. Also `killjoyd-e2e`, the end-to-end harness. See `docs/linux.md`. | `killjoy-node`, `killjoy-api`, `killjoy-linux` |
+| `killjoyd` | The Linux and Mac service, serving the local API on a Unix socket. Also `killjoyd-e2e`, the end-to-end harness. See `docs/linux.md`. | `killjoy-node`, `killjoy-api`, `killjoy-linux` or `killjoy-macos` |
 | `killjoy-cli` | The `killjoy` command, a client of the local API, the MCP server (`killjoy mcp`) and `killjoy service` for the systemd unit. | `killjoy-api`, `killjoy-model` |
 
 `killjoy-model`, `killjoy-crypto`, `killjoy-engine`, `killjoy-view` and `killjoy-web` must build for `wasm32-unknown-unknown`: the web app runs `killjoy-web` in the browser (`docs/web-app.md`), and the browser extension and the relay can load the others later.
@@ -66,17 +67,17 @@ Implement the `killjoy-platform` traits in a new crate, report honest capabiliti
 
 The platform crates report capabilities that match what the running session can actually do:
 
-| Signal / action | Linux (Hyprland / wlroots / X11) | Windows (signed-in desktop) |
-|---|---|---|
-| Foreground app | Yes | Yes (packaged apps resolved to their AppUserModelID) |
-| Idle / active | Yes | Yes (last-input time) |
-| Lock / unlock | Yes (logind) | Yes (session notifications) |
-| Notifications from other apps | No | No |
-| `inform` | Yes (desktop notification) | Yes (on-screen notice) |
-| `block` | Yes (close window) | Yes (close, else minimise, + notice) |
-| `lock_out` | Yes | Yes (keep non-allowed windows minimised + lock workstation) |
-| `screen_off` | Yes (DPMS) | Yes (monitor power) |
-| `grayscale` | Hyprland only | Yes (Magnification colour effect) |
-| `hold_notifications`, `slow_network`, `wait`/`intent`/`task`, `hide_section` | No | No |
+| Signal / action | Linux (Hyprland / wlroots / X11) | Windows (signed-in desktop) | macOS (Aqua session) |
+|---|---|---| --- |
+| Foreground app | Yes | Yes (packaged apps resolved to their AppUserModelID) | Yes (bundle ID) |
+| Idle / active | Yes | Yes (last-input time) | Yes (system idle time) |
+| Lock / unlock | Yes (logind) | Yes (session notifications) | No |
+| Notifications from other apps | No | No | No |
+| `inform` | Yes (desktop notification) | Yes (on-screen notice) | No |
+| `block` | Yes (close window) | Yes (close, else minimise, + notice) | Yes (hide a regular app, preserving work) |
+| `lock_out` | Yes | Yes (keep non-allowed windows minimised + lock workstation) | No |
+| `screen_off` | Yes (DPMS) | Yes (monitor power) | No |
+| `grayscale` | Hyprland only | Yes (Magnification colour effect) | No |
+| `hold_notifications`, `slow_network`, `wait`/`intent`/`task`, `hide_section` | No | No | No |
 
 Windows reports everything as unsupported when it isn't running in the signed-in desktop session (a service or an SSH session sees no windows); see `docs/windows.md`.
