@@ -228,6 +228,23 @@ async function main() {
     await page.getByText(/Focus session started/i).waitFor({ state: "visible" });
     console.log("PASS: Popup in mode 'device' shows today's time, nearest limits, quick focus, and Open Killjoy");
 
+    // A successful status request doesn't guarantee the counts and decision loaded.
+    await sendControl(sw, { action: "reset", preset: "device", partial: true });
+    const partial = await context.newPage();
+    await partial.addInitScript(() => {
+      chrome.tabs.query = (_, callback) => callback([{ url: "https://example.org/" }]);
+    });
+    await partial.goto(extUrl("popup.html"), { waitUntil: "networkidle" });
+    await partial.getByText("Screen time unavailable").waitFor();
+    await partial.getByText("Couldn’t check this site.").waitFor();
+    assert.equal(await partial.getByText("Not restricted.").count(), 0);
+    await sendControl(sw, { action: "reset", preset: "device" });
+    await partial.getByRole("button", { name: "Try again" }).click();
+    await partial.getByText("Not restricted.").waitFor();
+    await partial.getByText("Social daily limit").waitFor();
+    await partial.close();
+    console.log("PASS: Partial reads stay unknown until the popup retries");
+
     // 2c. mode: "device" standalone (signed out)
     await sendControl(sw, { action: "reset", preset: "standalone" });
     await page.goto(extUrl("popup.html"), { waitUntil: "networkidle" });

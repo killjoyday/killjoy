@@ -305,7 +305,7 @@ function BlockPage() {
         ? `Ends at ${atText} (${formatRemaining(remaining)})`
         : "Block period ended — checking with Killjoy…";
     }
-    return "Will reload automatically once the rule lifts.";
+    return "This page will reopen automatically when the block ends.";
   })();
 
   const blockHeading = (() => {
@@ -596,7 +596,7 @@ function WayThroughSection({
               ) : openReq ? (
                 openReq.status === "pending_sync" ? (
                   <p class="block-way-text">
-                    Unlock request recorded. Waiting to sync with the relay.
+                    Unlock request saved. It will be sent when you reconnect.
                   </p>
                 ) : (
                   <>
@@ -788,7 +788,7 @@ function FrictionScreen({
                 type="text"
                 class="wide"
                 maxLength={200}
-                placeholder="Enter a brief reason"
+                placeholder="At least 3 characters"
                 value={reason}
                 onInput={(e) => {
                   setReason(e.currentTarget.value);
