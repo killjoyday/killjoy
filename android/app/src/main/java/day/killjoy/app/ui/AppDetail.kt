@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.Apps
+import day.killjoy.app.platform.Requirement
 import uniffi.killjoy_ffi.AppUsageSummary
 import uniffi.killjoy_ffi.DraftAction
 import uniffi.killjoy_ffi.Limit
@@ -77,6 +78,18 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
     val words = remember { RuleWords { Apps.label(context, it) } }
     val name = if (site) subject else Apps.label(context, subject)
 
+    var askNotifications by remember { mutableStateOf(false) }
+    if (askNotifications) {
+        DisclosureDialog(
+            requirement = Requirement.NotificationAccess,
+            onAgree = {
+                askNotifications = false
+                openSettings(context, Requirement.NotificationAccess)
+            },
+            onDecline = { askNotifications = false },
+        )
+    }
+
     Page(onBack = nav::back) {
         if (site) {
             Column(Modifier.padding(top = 4.dp)) {
@@ -123,7 +136,14 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
         }
         Fact("Opened", if (usage.opens == 1u) "once" else "${usage.opens} times")
         // A site's notifications come through its browser, and are counted as the browser's.
-        if (!site) Fact("Notifications", "${usage.notifications}")
+        if (!site) {
+            val counting = Requirement.NotificationAccess.isGranted(context)
+            if (counting || usage.notifications > 0u) Fact("Notifications", "${usage.notifications}")
+            if (!counting) {
+                Quiet("Notification counting is off on this phone.")
+                TextAction("Count notifications") { askNotifications = true }
+            }
+        }
         val weekSeconds = usage.week.sumOf { it.seconds.toLong() }
         Fact("Last 7 days", duration(weekSeconds))
         Gap(16.dp)

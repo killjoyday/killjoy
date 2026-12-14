@@ -54,7 +54,10 @@ sealed interface Route {
     data object Json : Route
 
     /** The editor, starting from [draft]. [forMinutes] makes it a one-off rule of that length. */
-    data class Editor(val heading: String, val draft: RuleDraft, val forMinutes: Int? = null) : Route
+    class Editor(val heading: String, draft: RuleDraft, val forMinutes: Int? = null) : Route {
+        // Lives as long as this editor is on the stack, including visits to Places.
+        val currentDraft = androidx.compose.runtime.mutableStateOf(draft)
+    }
     data class Rule(val id: String) : Route
     data class App(val app: String) : Route
     data class Site(val site: String) : Route

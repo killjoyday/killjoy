@@ -64,10 +64,15 @@ fun RulesScreen(nav: Nav) {
         title = "Rules",
         footer = { PrimaryButton("New rule") { nav.go(Route.NewRule) } },
     ) {
-        if (list == null) return@Page
+        if (list == null) {
+            Quiet("Loading rules…")
+            return@Page
+        }
         if (list.isEmpty()) {
+            Stamp(48.dp)
+            Gap(12.dp)
             Text(
-                "No rules yet, so nothing is blocked. Rules take effect at once and wait out the delay you chose before they can be removed.",
+                "No rules yet. Try a daily limit or a bedtime. You’ll see exactly when it can end before you start.",
                 style = KilljoyType.body,
                 color = colors.soft,
             )
