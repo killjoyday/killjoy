@@ -81,7 +81,7 @@ function Screen({ shell }: { shell: Shell | undefined }) {
   }
 }
 
-function Foot() {
+export function Foot() {
   const s = status.value;
   const c = connection.value;
   const live = c === 'ok';
@@ -106,7 +106,7 @@ function Foot() {
       {s?.account?.last_heard && !s.account.connected && !s.account.revoked && (
         <div>Last heard {relative(s.account.last_heard, now.value)}</div>
       )}
-      {s && s.outbox > 0 && <div class="num">{count(s.outbox)} waiting to send</div>}
+      {s?.account && s.outbox > 0 && <div class="num">{count(s.outbox)} waiting to send</div>}
       {s && (s.rejected > 0 || s.dropped > 0) && (
         <div class="num">
           <a href={href('devices')} class="foot-link">

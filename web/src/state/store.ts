@@ -55,6 +55,7 @@ export const zone = computed(() => status.value?.zone ?? browserZone());
 /** Names for ids, for the plain-language readings. */
 export const ctx = computed<Context>(() => ({
   zone: zone.value,
+  standalone: !webApp.value && !!status.value && !status.value.account,
   now: now.value,
   person: status.value?.person,
   clients: Object.fromEntries(
