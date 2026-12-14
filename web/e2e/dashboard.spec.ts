@@ -123,6 +123,8 @@ test('a nested rule built in the builder is added and listed', async ({ page }) 
   await open(page, 'rules/new/build');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Evening video, unless at the gym');
 
+  await expect(page.getByText('Choose what this rule covers to see how it will work.')).toBeVisible();
+  await expect(page.getByLabel('Notice required, unit').locator('option:checked')).toHaveText('day');
   const target = page.locator('#step-target');
   await target.getByRole('combobox', { name: 'Category', exact: true }).selectOption('video');
   await target.getByRole('button', { name: 'Add', exact: true }).click();
@@ -495,7 +497,7 @@ test('account screen shows sign-in status, uses same-device return by default, a
   await open(page, 'account');
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   await expect(page.getByText('Signed in on devices only (pairing)')).toBeVisible();
-  await expect(page.getByText(/keeps a copy of your account’s keys with Killjoy/i)).toBeVisible();
+  await expect(page.getByText(/can read your synced data/i)).toBeVisible();
 
   // Same-device sign-in shows no check code and offers the other-device fallback.
   const popupPromise = context.waitForEvent('page');
@@ -525,4 +527,28 @@ test('account screen shows sign-in status, uses same-device return by default, a
   await dialog.getByRole('button', { name: 'Stop new devices from signing in' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText('Signed in on devices only (pairing)')).toBeVisible();
+});
+
+test('advanced timing stays editable and a failed removal does not invite another add', async ({ page }) => {
+  await open(page, 'rules');
+  await page.getByRole('link', { name: 'Video budget', exact: true }).click();
+  await page.getByRole('link', { name: 'Change…' }).click();
+  const timing = page.getByText('Day and offline settings', { exact: true });
+  await expect(page.locator('#step-time')).toBeHidden();
+  await timing.click();
+  await expect(page.locator('#step-time')).toBeVisible();
+  await page.locator('#step-silence select').first().selectOption('enforce');
+  await timing.click();
+  await timing.click();
+  await expect(page.locator('#step-silence select').first()).toHaveValue('enforce');
+
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Replacement video limit');
+  await page.route('**/rules/*/retire', (route) => route.abort());
+  await page.getByRole('button', { name: 'Review and add' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Add the block' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'New rule saved' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review and add' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Check old rule' })).toBeVisible();
+  await page.getByRole('link', { name: 'View new rule' }).click();
+  await expect(page.getByRole('heading', { name: 'Replacement video limit', level: 1 })).toBeVisible();
 });

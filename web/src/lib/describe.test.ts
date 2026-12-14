@@ -91,7 +91,7 @@ describe('rule sentences', () => {
 describe('retirement', () => {
   it('states how and when a block can be removed', () => {
     expect(retireText({ kind: 'block', retire: { delay_ms: 86_400_000 } }, ctx)).toBe(
-      'To remove this block, request removal — it stays active for 1 day after your request syncs. An allow rule overriding it has to wait out the same terms.',
+      'This block stays active for 1 day after your request syncs. New exceptions have to meet the same terms.',
     );
     expect(retireText({ kind: 'block', retire: { delay_ms: 0 } }, ctx)).toContain('remove this block anytime');
     expect(retireText({ kind: 'block', retire: { delay_ms: 3_600_000, approver: 'p_partneraaaaaaaaaaaaaaaaaa' } }, ctx)).toContain(

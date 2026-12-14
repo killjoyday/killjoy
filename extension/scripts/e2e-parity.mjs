@@ -550,7 +550,7 @@ async function main() {
       const appPage = await p2.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(p2.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.getByRole("button", { name: "Use another device to sign in" }).click();
+      await appPage.getByRole("button", { name: "Pair with another device" }).click();
       await appPage.getByRole("button", { name: "Join as a new person" }).click();
       await appPage.getByRole("heading", { name: "Join as a new person" }).waitFor({ timeout: 8_000 });
       await capturePage(appPage, "first-run-join-person");
@@ -707,7 +707,7 @@ async function main() {
       await appPage.getByRole("heading", { name: "Build a rule" }).waitFor({ timeout: 10_000 });
       await appPage.getByRole("textbox", { name: "Name", exact: true }).fill("Delayed ask Reddit");
       await addDomainInMatcherAdder(appPage, "reddit.com");
-      await appPage.getByLabel("This block has an exit").check();
+      await appPage.getByLabel("Allow a temporary unlock").check();
       await appPage.getByRole("radio", { name: "Ask, then wait", exact: true }).check();
       await appPage.getByLabel("Wait before opening (minutes)").fill("1");
       await appPage.getByLabel("Opens for (minutes)").fill("10");
@@ -983,6 +983,12 @@ async function main() {
         return evs.body.events?.[0]?.stream ?? null;
       }, "rules stream id on Proxy Browser", 20_000);
 
+      // Open Today before the block begins. A newly created about:blank tab
+      // is itself blocked once the missing heartbeat has arrived.
+      const appPage = await m.context.newPage();
+      await appPage.setViewportSize({ width: 1280, height: 800 });
+      await appPage.goto(m.extUrl("app.html#/today"), { waitUntil: "domcontentloaded" });
+
       // Withhold LostDevice's rules events from Proxy Browser via relay-proxy
       await proxy.holdEvents(rulesStreamId, lostDeviceId);
 
@@ -1004,10 +1010,6 @@ async function main() {
         return rs.some((r) => r.rule.name === "Withheld Lost Phone rule");
       }, "Release Root to receive Lost Phone rule", 20_000);
       await lostDev.restart();
-
-      const appPage = await m.context.newPage();
-      await appPage.setViewportSize({ width: 1280, height: 800 });
-      await appPage.goto(m.extUrl("app.html#/today"), { waitUntil: "domcontentloaded" });
 
       // Wait for missing-rules to register in Proxy Browser's node and banner on Today
       try {

@@ -7,14 +7,13 @@ import { durationWords, list, relative, when } from '../lib/format';
 import { Mark } from '../mark.gen';
 import { type Rights, rights } from '../state/rights';
 import { devices, now } from '../state/store';
+import { SignInPrivacy } from '../ui/SignInPrivacy';
 import { Confirm } from '../ui/common';
 import { accountsUrl, commit, relays, version } from 'virtual:killjoy-build';
 import { grantOrderDisputes, lastHeard, online, phase, type Session } from '../account/session';
 
 /** What we suggest a device grants this browser; see docs/web-app.md. */
 export const RECOMMENDED = '--kind app --read summary,rules,state,detail --rule-cap add-block:24h,retire --expires 30d';
-
-const PRIVACY_URL = 'https://killjoy.day/privacy';
 
 function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e);
@@ -135,22 +134,22 @@ function Join({ session }: { session: Session }) {
             disabled={busy !== null}
             onClick={() => void signIn(true)}
           >
-            {busy === 'other-device' ? 'Starting…' : 'Use another device to sign in'}
+            {busy === 'other-device' ? 'Starting…' : 'Sign in on another device'}
           </button>
         </p>
-        <p class="small muted" style={{ marginTop: '12px' }}>
-          Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
-        </p>
-        <details style={{ marginTop: '6px' }}>
-          <summary class="small muted">How this works</summary>
-          <p class="small muted" style={{ marginTop: '6px' }}>
-            Keeping a copy of your keys lets new devices and this browser join by signing in. After signing in, you can
-            lock your account with a passkey so Killjoy can’t read it, or pair this browser from a device below.{' '}
-            <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
-              Privacy
-            </a>
-          </p>
-        </details>
+        <SignInPrivacy />
+        <hr class="join-divider" />
+        <h2>New to Killjoy?</h2>
+        <p class="small muted">Create a free account here, then sign in on the first device where you want rules to apply.</p>
+        <div class="row" style={{ marginTop: '12px' }}>
+          <button type="button" class="button" disabled={busy !== null} onClick={() => void signIn(false)}>
+            Create a free account
+          </button>
+        </div>
+        <div class="row small" style={{ marginTop: '12px' }}>
+          <a href="https://killjoy.day/android" target="_blank" rel="noopener noreferrer">Get Android app</a>
+          <a href="https://killjoy.day/#get" target="_blank" rel="noopener noreferrer">Get browser extension</a>
+        </div>
         <hr class="join-divider" />
         <form
           onSubmit={(e) => {
@@ -159,7 +158,7 @@ function Join({ session }: { session: Session }) {
           }}
         >
           <p class="small">
-            <strong>Or pair from a device</strong>
+            <strong>Pair with another device</strong>
           </p>
           <p class="small muted">Connect directly from a phone or computer that already has Killjoy, without signing in.</p>
           {relays.length > 1 && (

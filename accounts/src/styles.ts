@@ -342,6 +342,35 @@ footer.foot a {
   display: none;
 }
 
+main[data-page="signin"] .wrap {
+  max-width: 440px;
+  overflow-wrap: anywhere;
+}
+
+#signin-methods .button, #email-step .button, #signin-email {
+  min-height: 44px;
+}
+
+#email-start-form:not(:first-child) {
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+  margin-top: 18px;
+}
+
+#verify-code {
+  font-size: 26px;
+  letter-spacing: .4em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  padding-left: .8em;
+}
+
+#resend-code:disabled {
+  text-decoration: none;
+  color: var(--text-2);
+  cursor: default;
+}
+
 .divider {
   border: 0;
   border-top: 1px solid var(--rule);

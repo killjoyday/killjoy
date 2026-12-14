@@ -2,6 +2,22 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-14
+
+- **Static Worker deployments**. The dashboard and website promote a specific uploaded version and verify the version serving traffic. This keeps domain management outside the deployment token’s permissions.
+
+- **CI and release automation**. [The release guide](releases.md) covers the aggregate merge check, nightly tests, local Android signing, GitHub pre-releases, Play Alpha and Chrome promotion, Cloudflare approvals and rollback. Release status reads the stores and live endpoints daily. Automatic site and dashboard deployment is enabled. Release dispatches Deploy on the verified commit so credentials stay in the target environment.
+
+- **Setup and rule improvements released**. The hosted dashboard and the GitHub pre-releases [Android 0.2.3](https://github.com/killjoyday/killjoy/releases/tag/android-v0.2.3) and [extension 0.1.4](https://github.com/killjoyday/killjoy/releases/tag/extension-v0.1.4) are built from `a7af4a8`. Play confirmed version code 5 on closed Alpha. Chrome accepted 0.1.4 for review with automatic publication. Firefox remains a temporary install.
+
+- **Setup and rules**. Android asks about accessibility, notifications and battery use before the always-allowed app picker. History import, notification counting and device admin are available where they are used and in Settings. Failed saves leave setup or the editor open for another attempt. The editor keeps the draft during a visit to Places and folds away unused conditions, actions and temporary unlocks. Tested on the Android 16 emulator with a separate app ID for setup, creation and removal. Both x86_64 debug variants passed their unit tests. Physical enforcement and TalkBack remain unverified.
+
+- **Dashboard and extension**. The builder groups day and offline settings, explains notice periods and distinguishes a saved replacement from an unconfirmed removal of the previous rule. The browser popup offers a retry when it cannot load usage or check restrictions. Chromium tests cover failed reads, recovery, shared limits, pairing and restoring a blocked tab. Dashboard tests and the separate light and dark screenshot runs passed. Firefox was built only.
+
+- **Device releases**. Android 0.2.2 and extension 0.1.3 were published as GitHub pre-releases. Google Play received version code 4 on closed Alpha through the [manual release workflow](android-play.md). Chrome received 0.1.3 for review with automatic publication enabled. Firefox remains a temporary installation.
+
+- **Sign-in and first setup** ([accounts](accounts.md)). Android and the extension explain free signup, direct pairing and local use. New accounts lead to the rule picker. The accounts page remembers the last successful method, gives email codes their own step and lets people switch accounts without losing the device request. The dashboard can start signup before installation and resume browser approval after the first device creates the synced account. No protocol changes.
+
 ## 2026-12-13
 
 - **Mac desktop**. `killjoyd` uses `killjoy-macos` for foreground bundle IDs, idle time and app blocks in a signed-in Mac session. A native helper asks before installing the user's login agent. The shared Electron window and `killjoy service` use that same helper. Blocks hide the app, preserving open work even when a rule requests closing. There is no device lockout or tamper resistance. See [Mac setup and verification](../packaging/macos/README.md) for packaging, capability limits and the hardware checks still needed. Distribution signing and notarisation remain outstanding.

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -62,6 +65,7 @@ import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.Apps
 import day.killjoy.app.platform.ContextObserver
 import day.killjoy.app.platform.InstalledApp
+import day.killjoy.app.platform.Requirement
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -81,6 +85,10 @@ import uniffi.killjoy_ffi.PlaceZoneInput
 import uniffi.killjoy_ffi.RuleDraft
 import uniffi.killjoy_ffi.siteOf
 
+internal fun unknownCondition(allow: Boolean): String =
+    if (allow) "This exception won’t apply while Killjoy can’t check this condition."
+    else "Killjoy will treat this condition as met until it can check again."
+
 /** Which list of apps the picker is filling in. */
 private enum class Picking { Covered, StillOpen, Earners }
 
@@ -92,7 +100,10 @@ private enum class Picking { Covered, StillOpen, Earners }
 @Composable
 fun RuleEditor(nav: Nav, start: Route.Editor) {
     val context = LocalContext.current
-    var draft by remember { mutableStateOf(start.draft) }
+    var draft by start.currentDraft
+    var exitOpen by rememberSaveable { mutableStateOf(false) }
+    var scopeOpen by rememberSaveable { mutableStateOf(false) }
+    var actionOpen by rememberSaveable { mutableStateOf(draft.action !is DraftAction.Block) }
     // A one-off rule's length. Its end is worked out from this when the rule starts.
     var forMinutes by rememberSaveable { mutableStateOf(start.forMinutes) }
     var picking by remember { mutableStateOf<Picking?>(null) }
@@ -132,6 +143,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     }
     val problem = checked.exceptionOrNull()?.message
 
+    var startError by remember(draft, forMinutes) { mutableStateOf<String?>(null) }
     val earn = draft.exit?.how as? ExitHow.Earn
     // Kept here so that coming back from the app picker lands where it was left.
     val scroll = rememberScrollState()
@@ -169,15 +181,18 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     }
     val severalDevices = linkedDevices.size > 1
 
-    /** Starts the rule and returns its id, or null if the core refuses it; the preview already shows why. */
-    fun begin(): String? = try {
+    /** Starts the rule and returns its id, keeping the choices in place if saving fails. */
+    fun begin(): String? {
         val at = System.currentTimeMillis()
-        val id = Killjoy.device.addRule(draft.copy(until = forMinutes?.let { at + it * 60_000L }), at)
+        val id = try {
+            Killjoy.device.addRule(draft.copy(until = forMinutes?.let { at + it * 60_000L }), at)
+        } catch (error: DeviceException) {
+            startError = "Couldn’t start this rule. " + (error.message?.takeIf { it.isNotBlank() } ?: "Try again.")
+            return null
+        }
         Killjoy.rulesChanged()
         KilljoyApp.enforcer.recheck(at)
-        id
-    } catch (_: DeviceException) {
-        null
+        return id
     }
 
     fun open(id: String) = nav.reset(Route.Rules, Route.Rule(id))
@@ -186,17 +201,22 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         onBack = nav::back,
         scrollState = scroll,
         header = {
-            // The rule as it stands, kept in view while the choices below change it.
-            Quiet(start.heading, Modifier.padding(top = 4.dp, bottom = 6.dp))
-            Text(words.sentence(built, now), style = KilljoyType.sentence, color = colors.ink)
-            Text(
-                problem ?: words.removal(built, now),
-                style = KilljoyType.small,
-                color = if (problem != null) colors.pink else colors.soft,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            // Keep the controls reachable with large text or a long list of targets.
+            val maxHeight = LocalConfiguration.current.screenHeightDp.dp / 4
+            Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+                // The rule as it stands, kept in view while the choices below change it.
+                Quiet(start.heading, Modifier.padding(top = 4.dp, bottom = 6.dp))
+                Text(words.sentence(built, now), style = KilljoyType.sentence, color = colors.ink)
+                Text(
+                    problem ?: words.removal(built, now),
+                    style = KilljoyType.small,
+                    color = if (problem != null) colors.pink else colors.soft,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         },
         footer = {
+            startError?.let { ErrorText(it, Modifier.padding(bottom = 8.dp)) }
             // Anything that can't be undone at once takes a deliberate hold to start.
             val binding = !allow && (draft.retireDelayMs > 0uL || forMinutes != null || draft.keepUntil != null)
             if (binding) {
@@ -209,8 +229,16 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         if (lock != null) {
             Text("Allowed during lock", style = KilljoyType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
             Chosen(lock.allow, emptyList(), "Calls and always-allowed apps only.") { picking = Picking.StillOpen }
-            Toggle("Turn screen off", "Lock the screen when the rule starts.", lock.screenOff) { on ->
-                draft = draft.copy(action = lock.copy(screenOff = on))
+            if (BuildCapabilities.deviceAdmin) {
+                Toggle("Turn screen off", "Lock the screen when the rule starts.", lock.screenOff) { on ->
+                    draft = draft.copy(action = lock.copy(screenOff = on))
+                }
+                if (lock.screenOff && !Requirement.DeviceAdmin.isGranted(context)) {
+                    Quiet("To turn the screen off, enable device admin. Apps will still be blocked without it.")
+                    TextAction("Enable device admin") { openSettings(context, Requirement.DeviceAdmin) }
+                }
+            } else if (lock.screenOff) {
+                Quiet("This version blocks apps but can’t turn the screen off.")
             }
         } else {
             Text(if (allow) "Always allowed" else "Apps and sites", style = KilljoyType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
@@ -264,25 +292,30 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             forMinutes?.let { minutes -> LengthControls(minutes, now) { forMinutes = it } }
         }
 
-        // Context, place, and device scope conditions (Model v4).
-        ScopeControls(
-            draft = draft,
-            places = savedPlaces,
-            devices = linkedDevices,
-            thisDeviceId = thisDeviceId,
-            severalDevices = severalDevices,
-            onManagePlaces = { nav.go(Route.Places) },
-            onChange = { draft = it },
-        )
+        val scoped = draft.onlyPlace != null || draft.onlyNetwork != null ||
+            draft.onlyFocus != null || draft.onlyDevice != null
+        if (!scoped) {
+            TextAction(if (scopeOpen) "Hide extra conditions" else "More conditions and devices") {
+                scopeOpen = !scopeOpen
+            }
+        }
+        if (scoped || scopeOpen) {
+            ScopeControls(
+                draft = draft,
+                places = savedPlaces,
+                devices = linkedDevices,
+                thisDeviceId = thisDeviceId,
+                severalDevices = severalDevices,
+                onManagePlaces = { nav.go(Route.Places) },
+                onChange = { draft = it },
+            )
+        }
 
         if (
             draft.limit == null &&
             draft.schedules.isEmpty() &&
             forMinutes == null &&
-            draft.onlyPlace == null &&
-            draft.onlyNetwork == null &&
-            draft.onlyFocus == null &&
-            draft.onlyDevice == null
+            !scoped
         ) {
             Quiet("With no conditions, this rule applies all the time.", Modifier.padding(top = 6.dp))
         }
@@ -291,39 +324,56 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         }
 
         if (!allow) {
-            Heading("Action")
+            Heading("What happens")
             val action = draft.action
-            Option("Block", "Block access and return to the home screen.", action is DraftAction.Block, {
-                draft = draft.copy(action = DraftAction.Block(close = false))
-            })
-            Option("Pause first", "Show a short countdown before opening.", action is DraftAction.Wait, {
-                if (action !is DraftAction.Wait) draft = draft.copy(action = DraftAction.Wait(15u), exit = null)
-            }) {
-                val seconds = (action as? DraftAction.Wait)?.seconds?.toInt() ?: 15
-                ChipRow {
-                    for (choice in listOf(5, 10, 15, 30, 60, 120)) {
-                        Chip(spokenShort(choice), seconds == choice) { draft = draft.copy(action = DraftAction.Wait(choice.toUInt())) }
-                    }
+            if (action is DraftAction.Block) {
+                TextAction(if (actionOpen) "Keep blocking" else "Block access · Change action") {
+                    actionOpen = !actionOpen
                 }
             }
-            Option("Ask for a reason", "Prompt for a reason before opening.", action is DraftAction.Intent, {
-                draft = draft.copy(action = DraftAction.Intent, exit = null)
-            })
-            Option("Notify only", "Show a notification without blocking.", action is DraftAction.Inform, {
-                draft = draft.copy(action = DraftAction.Inform, exit = null)
-            })
-            Option("Lock phone", "Block everything except calls and allowed apps.", action is DraftAction.LockOut, {
-                draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList(), sites = emptyList())
-            })
-            if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which isn't supported on Android.")
+            if (actionOpen || action !is DraftAction.Block) {
+                Option("Block", "Block access and return to the home screen.", action is DraftAction.Block, {
+                    draft = draft.copy(action = DraftAction.Block(close = false))
+                })
+                Option("Pause first", "Show a short countdown before opening.", action is DraftAction.Wait, {
+                    if (action !is DraftAction.Wait) draft = draft.copy(action = DraftAction.Wait(15u), exit = null)
+                }) {
+                    val seconds = (action as? DraftAction.Wait)?.seconds?.toInt() ?: 15
+                    ChipRow {
+                        for (choice in listOf(5, 10, 15, 30, 60, 120)) {
+                            Chip(spokenShort(choice), seconds == choice) { draft = draft.copy(action = DraftAction.Wait(choice.toUInt())) }
+                        }
+                    }
+                }
+                Option("Ask for a reason", "Prompt for a reason before opening.", action is DraftAction.Intent, {
+                    draft = draft.copy(action = DraftAction.Intent, exit = null)
+                })
+                Option("Notify only", "Show a notification without blocking.", action is DraftAction.Inform, {
+                    draft = draft.copy(action = DraftAction.Inform, exit = null)
+                })
+                Option("Lock phone", "Block everything except calls and allowed apps.", action is DraftAction.LockOut, {
+                    draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList(), sites = emptyList())
+                })
+                if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which isn't supported on Android.")
+            }
 
             // Something that already lets you through has no use for a way through.
             if (action is DraftAction.Block || action is DraftAction.LockOut) {
-                ExitControls(draft.exit, onPickEarners = { picking = Picking.Earners }) { draft = draft.copy(exit = it) }
+                if (draft.exit == null && !exitOpen) {
+                    Heading("Temporary unlocks")
+                    Quiet("None. This choice is fixed once the rule starts.")
+                    TextAction("Add a way to unlock") { exitOpen = true }
+                } else {
+                    ExitControls(draft.exit, onPickEarners = { picking = Picking.Earners }) {
+                        draft = draft.copy(exit = it)
+                        if (it == null) exitOpen = false
+                    }
+                    if (draft.exit == null) TextAction("Keep blocked") { exitOpen = false }
+                }
             }
 
             if (forMinutes == null) {
-                Heading("Removal delay")
+                Heading("Notice required")
                 Text(
                     "Once you request removal, the rule stays active for this long before ending.",
                     style = KilljoyType.small,
@@ -336,7 +386,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                     }
                 }
                 Gap(8.dp)
-                Toggle("Minimum end date", "Can't be removed before this date.", draft.keepUntil != null) { on ->
+                Toggle("Earliest removal date", "Keep the rule until at least this date.", draft.keepUntil != null) { on ->
                     draft = draft.copy(keepUntil = if (on) startOfDayIn(30, now) else null)
                 }
                 draft.keepUntil?.let { keep -> KeepUntilControls(keep, now) { draft = draft.copy(keepUntil = it) } }
@@ -354,7 +404,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             modifier = Modifier.fillMaxWidth(),
         )
         Gap(8.dp)
-        TextAction(if (showJson) "Hide JSON" else "Show JSON") { showJson = !showJson }
+        TextAction(if (showJson) "Hide rule definition" else "View rule definition") { showJson = !showJson }
         if (showJson) {
             Text(
                 checked.getOrNull() ?: problem.orEmpty(),
@@ -482,10 +532,10 @@ private fun ScopeControls(
                     if (zoneDesc.isNotEmpty()) Quiet(zoneDesc)
                     val needsGps = mapCircles.isNotEmpty()
                     if (needsGps && !BuildCapabilities.location) {
-                        Quiet("This version of Killjoy can't tell where this phone is, so this rule fails closed on this phone.")
+                        Quiet("This version can’t check your location. " + unknownCondition(draft.allow))
                     } else if (needsGps && !ContextObserver.hasLocationPermission(context)) {
                         Text(
-                            "Location access is off, so this rule fails closed until you allow it.",
+                            "Location access is off. " + unknownCondition(draft.allow),
                             style = KilljoyType.small,
                             color = colors.ink,
                         )
@@ -559,7 +609,7 @@ private fun ScopeControls(
                 }
                 wifiNote?.let { Quiet(it) }
             } else {
-                Quiet("This version of Killjoy can't read this phone's Wi-Fi network, so this rule fails closed on this phone.")
+                Quiet("This version can’t check your Wi-Fi network. " + unknownCondition(draft.allow))
             }
         }
     }
@@ -578,7 +628,7 @@ private fun ScopeControls(
     }
 
     // 4. Device / platform scope
-    Toggle("Specific devices", "Limit this rule to one device or platform.", draft.onlyDevice != null) { on ->
+    Toggle("Where this rule applies", "Limit this rule to one device or platform.", draft.onlyDevice != null) { on ->
         val defaultDevice = thisDeviceId?.let { DraftDevice.Client(it) } ?: DraftDevice.Platform("android")
         onChange(draft.copy(onlyDevice = if (on) defaultDevice else null))
     }
@@ -637,9 +687,9 @@ fun Toggle(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Un
 @Composable
 private fun Chosen(apps: List<String>, categories: List<String>, empty: String, sites: List<String>? = null, onChange: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        for (category in categories) {
+        if (categories.isNotEmpty()) {
             Text(
-                categoryName(category).replaceFirstChar(Char::uppercase),
+                categories.joinToString(" · ") { categoryName(it).replaceFirstChar(Char::uppercase) },
                 style = KilljoyType.body,
                 color = colors.ink,
                 modifier = Modifier.padding(vertical = 8.dp),
@@ -964,6 +1014,7 @@ fun AppPicker(
     categories: List<String>?,
     sites: List<String>? = null,
     done: String = "Done",
+    error: String? = null,
     note: String? = null,
     onBack: (() -> Unit)? = null,
     onDone: (apps: List<String>, categories: List<String>, sites: List<String>) -> Unit,
@@ -1008,6 +1059,7 @@ fun AppPicker(
         onBack = onBack,
         scroll = false,
         footer = {
+            error?.let { ErrorText(it, Modifier.padding(bottom = 8.dp)) }
             val count = chosen.size + kinds.size + places.size
             PrimaryButton(if (count == 0) done else "$done ($count)") { onDone(chosen.toList(), kinds.toList(), places) }
         },
@@ -1065,6 +1117,7 @@ fun AppPicker(
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (installed == null) item { Quiet("Loading apps…", Modifier.padding(vertical = 12.dp)) }
             if (categories != null && search.isBlank()) {
                 item {
                     Column {

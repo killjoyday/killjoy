@@ -301,3 +301,15 @@ body {
   min-height: 44px;
   font-size: 15px;
 }
+
+.popup-notice-detail, .popup-site, .popup-limit-name, .popup-feedback {
+  overflow-wrap: anywhere;
+}
+
+.popup .link-button {
+  min-height: 36px;
+}
+
+.popup-hero {
+  min-height: 96px;
+}

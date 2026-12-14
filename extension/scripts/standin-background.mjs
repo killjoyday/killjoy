@@ -710,6 +710,10 @@ function handleApi(method, rawPath, body) {
   const pathname = url.pathname;
   const q = url.searchParams;
 
+  if (state.partial && ["/decide", "/usage/summary", "/rules"].includes(pathname)) {
+    return { status: 503, body: { error: { code: "unavailable", message: "Busy" } } };
+  }
+
   // Status
   if (method === "GET" && pathname === "/status") {
     return { status: 200, body: state.status };
@@ -1155,6 +1159,7 @@ function handleTestControl(msg) {
   switch (msg.action) {
     case "reset": {
       state = buildPreset(msg.preset || "device");
+      state.partial = !!msg.partial;
       broadcastWatch({ kind: "rules" });
       return { ok: true, mode: state.mode };
     }

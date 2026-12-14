@@ -252,7 +252,7 @@ describe("a join by a sign-in with no account", () => {
     });
     const page = await (await b.fetch(`/link/${deviceId}`, { headers: { accept: "text/html" } })).text();
     expect(page).toContain('data-link-purpose="attach"');
-    expect(page).toContain("starts a new one on Phone");
+    expect(page).toContain("starts a new account on Phone");
     expect(page).toContain('id="link-approve-btn"');
     expect(page).not.toContain("recovery bundle");
 
@@ -269,7 +269,10 @@ describe("a join by a sign-in with no account", () => {
       json: { id: appId, key: keys.publicKeyB64, name: "Browser", kind: "app", purpose: "join" },
     });
     const appPage = await (await b.fetch(`/link/${appId}`, { headers: { accept: "text/html" } })).text();
-    expect(appPage).toContain("can only join an existing one");
+    expect(appPage).toContain("Set up your first device");
+    expect(appPage).toContain("Get Android app");
+    expect(appPage).toContain("Get browser extension");
+    expect(appPage).toContain(`id="resume-setup" href="/link/${appId}"`);
     expect(appPage).not.toContain('id="link-approve-btn"');
   });
 });

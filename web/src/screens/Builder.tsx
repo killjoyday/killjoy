@@ -645,6 +645,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
   const [showIssues, setShowIssues] = useState(false);
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<{ added: string; previous: string } | null>(null);
   const [retireOld, setRetireOld] = useState(!!original && original.retired === undefined);
   const c = ctx.value;
 
@@ -673,7 +674,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
   const startReview = () => {
     setShowIssues(true);
     if (local.length) {
-      document.getElementById(`step-${local[0]!.section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      requestAnimationFrame(() => document.getElementById(`step-${local[0]!.section}`)?.scrollIntoView({ block: 'start' }));
       return;
     }
     setReview(true);
@@ -685,7 +686,15 @@ export function Builder({ fromId }: { fromId: string | null }) {
     try {
       const added = await api.addRule(rule);
       if (original && retireOld && original.retired === undefined) {
-        await api.retireRule(original.rule.id).catch(() => undefined);
+        try {
+          await api.retireRule(original.rule.id);
+        } catch {
+          // Adding the replacement succeeded. Don't offer to submit it a second time.
+          setUnconfirmed({ added: added.rule.id, previous: original.rule.id });
+          setReview(false);
+          await refreshRules();
+          return;
+        }
       }
       await refreshRules();
       setReview(false);
@@ -695,11 +704,24 @@ export function Builder({ fromId }: { fromId: string | null }) {
       const section = sectionForMessage(message);
       setServerIssue({ section, message: `Couldn’t add this rule: ${message}` });
       setReview(false);
-      setTimeout(() => document.getElementById(`step-${section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+      setTimeout(() => document.getElementById(`step-${section}`)?.scrollIntoView({ block: 'start' }), 50);
     } finally {
       setBusy(false);
     }
   };
+
+  if (unconfirmed) {
+    return (
+      <section class="state">
+        <h2 role="alert">New rule saved</h2>
+        <p>Killjoy couldn’t confirm removal of the old rule. Both rules may still apply. Check the old rule before requesting removal again.</p>
+        <div class="actions">
+          <a class="button primary" href={href(`rules/${unconfirmed.previous}`)}>Check old rule</a>
+          <a class="button quiet" href={href(`rules/${unconfirmed.added}`)}>View new rule</a>
+        </div>
+      </section>
+    );
+  }
 
   const zoneValue = draft.zone;
 
@@ -711,7 +733,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
             {serverIssue.message}
           </p>
         )}
-        <Step id="kind" title="Block or allow" issues={issues} help="A block takes effect right away. An allow creates an exception to blocks, after waiting out each block’s removal delay.">
+        <Step id="kind" title="Block or allow" issues={issues} help="A block starts right away. An exception to an existing block has to wait until that block can be removed.">
           <div class="fields">
             <Segmented
               label="Kind"
@@ -774,7 +796,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
                   });
                 }}
               />
-              This block has an exit
+              Allow a temporary unlock
             </label>
             {draft.hasExit && (
               <div class="stack" style={{ marginTop: '12px' }}>
@@ -891,55 +913,58 @@ export function Builder({ fromId }: { fromId: string | null }) {
           </Step>
         )}
 
-        <Step id="time" title="Time zone and day" issues={issues} help="Days, weeks, and schedules follow this time zone, and each day starts at the reset time.">
-          <div class="fields">
-            <Field label="Time zone">
-              <select value={zoneValue === 'device' || ZONES.includes(zoneValue) ? zoneValue : '__custom'} onChange={(e) => update({ zone: e.currentTarget.value === '__custom' ? '' : e.currentTarget.value })}>
-                <option value="device">Each device’s own time zone</option>
-                <option value={status.value?.zone ?? browserZone()}>{(status.value?.zone ?? browserZone()).replace(/_/g, ' ')} (fixed)</option>
-                {ZONES.filter((z) => z !== (status.value?.zone ?? browserZone())).map((z) => (
-                  <option key={z} value={z}>
-                    {z.replace(/_/g, ' ')}
-                  </option>
-                ))}
-                <option value="__custom">Other time zone…</option>
-              </select>
-            </Field>
-            {zoneValue !== 'device' && !ZONES.includes(zoneValue) && (
-              <Field label="Time zone name" error={zoneValue && !isZone(zoneValue) ? 'Unknown time zone — devices that don’t recognize it will block everything this rule covers.' : null}>
-                <input type="text" value={zoneValue} placeholder="Europe/Lisbon" onInput={(e) => update({ zone: e.currentTarget.value })} />
+        <details class="step" open={issues.some((i) => i.section === 'time' || i.section === 'silence') || undefined}>
+          <summary>Day and offline settings</summary>
+          <Step id="time" title="Time zone and day" issues={issues} help="Days, weeks, and schedules follow this time zone, and each day starts at the reset time.">
+            <div class="fields">
+              <Field label="Time zone">
+                <select value={zoneValue === 'device' || ZONES.includes(zoneValue) ? zoneValue : '__custom'} onChange={(e) => update({ zone: e.currentTarget.value === '__custom' ? '' : e.currentTarget.value })}>
+                  <option value="device">Each device’s own time zone</option>
+                  <option value={status.value?.zone ?? browserZone()}>{(status.value?.zone ?? browserZone()).replace(/_/g, ' ')} (fixed)</option>
+                  {ZONES.filter((z) => z !== (status.value?.zone ?? browserZone())).map((z) => (
+                    <option key={z} value={z}>
+                      {z.replace(/_/g, ' ')}
+                    </option>
+                  ))}
+                  <option value="__custom">Other time zone…</option>
+                </select>
               </Field>
-            )}
-            <Field label="Day starts at">
-              <TimeOfDay label="Day starts at" value={draft.dayResets} onChange={(m) => update({ dayResets: m })} />
-            </Field>
-          </div>
-        </Step>
+              {zoneValue !== 'device' && !ZONES.includes(zoneValue) && (
+                <Field label="Time zone name" error={zoneValue && !isZone(zoneValue) ? 'Unknown time zone — devices that don’t recognize it will block everything this rule covers.' : null}>
+                  <input type="text" value={zoneValue} placeholder="Europe/Lisbon" onInput={(e) => update({ zone: e.currentTarget.value })} />
+                </Field>
+              )}
+              <Field label="Day starts at">
+                <TimeOfDay label="Day starts at" value={draft.dayResets} onChange={(m) => update({ dayResets: m })} />
+              </Field>
+            </div>
+          </Step>
 
-        <Step id="silence" title="If a device goes offline" issues={issues} help="A device that stops syncing could be hiding usage. Choose how to handle it. Server outages never count against you.">
-          <div class="fields">
-            <Field label="When a device stops syncing">
-              <select value={draft.silence} onChange={(e) => update({ silence: e.currentTarget.value as SilencePolicy })}>
-                <option value="ignore">Do nothing</option>
-                <option value="count_as_usage">Count offline time as usage</option>
-                <option value="enforce">Activate this rule on all devices</option>
-              </select>
-            </Field>
-            {draft.silence !== 'ignore' && (
-              <Field label="After being offline for">
-                <DurationInput label="Offline after" value={draft.silenceAfterMs} onChange={(ms) => update({ silenceAfterMs: ms })} />
+          <Step id="silence" title="If a device goes offline" issues={issues} help="A device that stops syncing could be hiding usage. Choose how to handle it. Server outages never count against you.">
+            <div class="fields">
+              <Field label="When a device stops syncing">
+                <select value={draft.silence} onChange={(e) => update({ silence: e.currentTarget.value as SilencePolicy })}>
+                  <option value="ignore">Do nothing</option>
+                  <option value="count_as_usage">Count offline time as usage</option>
+                  <option value="enforce">Activate this rule on all devices</option>
+                </select>
               </Field>
-            )}
-          </div>
-        </Step>
+              {draft.silence !== 'ignore' && (
+                <Field label="After being offline for">
+                  <DurationInput label="Offline after" value={draft.silenceAfterMs} onChange={(ms) => update({ silenceAfterMs: ms })} />
+                </Field>
+              )}
+            </div>
+          </Step>
+        </details>
 
         {draft.kind === 'block' && (
-          <Step id="retire" title="How it can be removed" issues={issues} help="These terms can’t be changed later. Any allow rule trying to override this block waits out the same terms.">
+          <Step id="retire" title="How it can be removed" issues={issues} help="You can’t change these terms later. They also apply to new exceptions.">
             <div class="fields">
-              <Field label="Wait before removal">
-                <DurationInput label="Removal delay" value={draft.delayMs} onChange={(ms) => update({ delayMs: ms })} />
+              <Field label="Notice required">
+                <DurationInput label="Notice required" value={draft.delayMs} onChange={(ms) => update({ delayMs: ms })} />
               </Field>
-              <Field label="Not before">
+              <Field label="Earliest removal date">
                 <span class="row" style={{ flexWrap: 'nowrap' }}>
                   <input
                     type="datetime-local"
@@ -984,7 +1009,9 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <h2>As you’ve written it</h2>
         </div>
         <div class="reading" aria-live="polite">
-          {ruleParagraph(preview, c, previewWay).map((p, i) => (
+          {draft.targetMode === 'any' && draft.matchers.length === 0 ? (
+            <p>Choose what this rule covers to see how it will work.</p>
+          ) : ruleParagraph(preview, c, previewWay).map((p, i) => (
             <p key={i} class={i ? 'secondary' : ''}>
               {p}
             </p>
@@ -998,7 +1025,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <ul class="issues" style={{ marginTop: '14px' }}>
             {local.map((i, k) => (
               <li key={k}>
-                <a href={`#step-${i.section}`} onClick={(e) => (e.preventDefault(), document.getElementById(`step-${i.section}`)?.scrollIntoView({ behavior: 'smooth' }))}>
+                <a href={`#step-${i.section}`} onClick={(e) => (e.preventDefault(), document.getElementById(`step-${i.section}`)?.scrollIntoView())}>
                   {i.message}
                 </a>
               </li>

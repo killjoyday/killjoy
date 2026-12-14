@@ -80,9 +80,9 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
         if (way != to) onChange(make())
     }
 
-    Heading("Way through")
+    Heading("Temporary unlocks")
     Text(
-        "An optional way to open a block for a while without removing it, which can't be changed once the rule starts.",
+        "Choose how to open a blocked app or site temporarily. This choice is fixed once the rule starts.",
         style = KilljoyType.small,
         color = colors.soft,
     )

@@ -304,7 +304,7 @@ export function retireText(rule: Pick<Rule, 'kind' | 'retire'>, ctx: Context): s
   const parts: string[] = [];
   if (delay > 0) {
     parts.push(
-      `To remove this block, request removal — it stays active for ${durationWords(delay)} after your request syncs`,
+      `This block stays active for ${durationWords(delay)} after your request syncs`,
     );
   } else {
     parts.push('You can remove this block anytime, and it stops as soon as the request syncs');
@@ -320,7 +320,7 @@ export function retireText(rule: Pick<Rule, 'kind' | 'retire'>, ctx: Context): s
     text += ` It can also be removed right away by a signed ${r.or_event.type} event from ${clientName(r.or_event.from, ctx)}.`;
   }
   if (delay > 0 || r.not_before !== undefined || r.approver) {
-    text += ' An allow rule overriding it has to wait out the same terms.';
+    text += ' New exceptions have to meet the same terms.';
   }
   return text;
 }

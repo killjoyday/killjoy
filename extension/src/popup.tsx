@@ -36,13 +36,13 @@ const DISTRACTIONS = [
 interface LivePopupData {
   mode: KilljoyModeResponse;
   status: Status | null;
-  todaySeconds: number;
+  todaySeconds: number | null;
   deviceCount: number;
   tabDomain: string | null;
   tabService: string | null;
   tabSection: string | null;
   decision: Decision | null;
-  rules: RuleState[];
+  rules: RuleState[] | null;
   incognitoAllowed: boolean;
   offlineMessage: string | null;
 }
@@ -55,6 +55,7 @@ function formatShortDuration(seconds: number): string {
 }
 
 function PopupRoot() {
+  const [unavailable, setUnavailable] = useState(false);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<KilljoyModeResponse>({ mode: "none" });
   const [live, setLive] = useState<LivePopupData | null>(null);
@@ -77,7 +78,7 @@ function PopupRoot() {
       const from = dayStart(s.now, tz);
       const [summaryRes, rulesRes, devicesRes, decideRes] = await Promise.all([
         extApi.usageSummary(from, s.now + 60_000, "category").catch(() => null as UsageSummary | null),
-        extApi.rules().catch(() => ({ rules: [] as RuleState[] })),
+        extApi.rules().catch(() => null),
         extApi.devices().catch(() => ({ devices: [] })),
         tabDomain ? extApi.decide({ domain: tabDomain }).catch(() => null) : Promise.resolve(null),
       ]);
@@ -87,13 +88,13 @@ function PopupRoot() {
       setLive({
         mode: resolvedMode,
         status: s,
-        todaySeconds: summaryRes?.total_seconds ?? 0,
+        todaySeconds: summaryRes?.total_seconds ?? null,
         deviceCount: Math.max(1, myDevices.length),
         tabDomain,
         tabService: decideRes?.activity.service ?? tabService,
         tabSection: decideRes?.activity.section ?? tabSection,
         decision: decideRes,
-        rules: rulesRes.rules,
+        rules: rulesRes?.rules ?? null,
         incognitoAllowed,
         offlineMessage: null,
       });
@@ -102,7 +103,7 @@ function PopupRoot() {
       setLive({
         mode: resolvedMode,
         status: null,
-        todaySeconds: 0,
+        todaySeconds: null,
         deviceCount: 1,
         tabDomain,
         tabService,
@@ -117,7 +118,8 @@ function PopupRoot() {
 
   useEffect(() => {
     void (async () => {
-      const detected = (await getExtensionMode()) ?? { mode: "none" as const };
+      const detected = await getExtensionMode();
+      if (!detected) throw new Error("No response from Killjoy");
       setMode(detected);
       if (detected.mode === "device") {
         await loadLive(detected);
@@ -145,9 +147,17 @@ function PopupRoot() {
           });
         }
       }
-      setLoading(false);
-    })();
+    })().catch(() => setUnavailable(true)).finally(() => setLoading(false));
   }, []);
+
+  if (unavailable) {
+    return (
+      <div class="popup">
+        <p role="alert">Couldn’t connect to Killjoy. Check that the extension is running.</p>
+        <button class="button" onClick={() => location.reload()}>Try again</button>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -157,7 +167,7 @@ function PopupRoot() {
             <Mark />
             <span>Killjoy</span>
           </div>
-          <span id="status-label" class="popup-status muted">
+          <span role="status" id="status-label" class="popup-status muted">
             Connecting…
           </span>
         </header>
@@ -261,11 +271,9 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   } else if (status?.account && !status.account.connected) {
     warnings.push({
       title: "Not syncing",
-      detail: status.relay_error
-        ? status.relay_error
-        : status.account.last_heard
-          ? `Relay unreachable · last heard ${relative(status.account.last_heard, now)}`
-          : "Relay unreachable.",
+      detail: status.account.last_heard
+        ? `Rules still apply here. Last connected ${relative(status.account.last_heard, now)}.`
+        : "Rules still apply here. Changes will sync when you reconnect.",
       tone: "sun",
     });
   } else if (!status?.account) {
@@ -277,7 +285,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   }
 
   // Active restrictions on the tab in front
-  const liveRules = rules.filter((r) => r.retired === undefined && !r.awaiting_acceptance);
+  const liveRules = (rules ?? []).filter((r) => r.retired === undefined && !r.awaiting_acceptance);
   const restrictingRules = (decision?.restrictions ?? []).map((res) => {
     const found = liveRules.find((r) => r.rule.id === res.rule);
     return {
@@ -374,6 +382,13 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
         </div>
       ))}
 
+      {(offlineMessage || !rules || todaySeconds === null || (tabDomain && !decision)) && (
+        <div class="popup-quiet-note">
+          {!offlineMessage && !rules && <p role="status">Couldn’t load your rules.</p>}
+          <button class="link-button" onClick={() => location.reload()}>Try again</button>
+        </div>
+      )}
+
       {!incognitoAllowed && !offlineMessage && (
         <div class="popup-quiet-note">
           Private windows aren’t enabled in extension settings.
@@ -383,7 +398,9 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
       {!offlineMessage && (
         <>
           <section class="popup-section popup-hero" aria-label="Today">
-            <TotalFigure seconds={todaySeconds} compact />
+            {todaySeconds === null
+              ? <p role="status">Screen time unavailable</p>
+              : <TotalFigure seconds={todaySeconds} compact />}
             <div class="popup-sub">
               {deviceCount > 1 ? `Across ${deviceCount} devices today` : "Screen time today"}
             </div>
@@ -401,7 +418,9 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
               )}
             </div>
             {tabDomain ? (
-              restrictingRules.length > 0 ? (
+              !decision ? (
+                <p class="popup-quiet" role="status">Couldn’t check this site.</p>
+              ) : restrictingRules.length > 0 ? (
                 <ul class="popup-restrictions">
                   {restrictingRules.map((r) => (
                     <li key={r.id}>
@@ -630,7 +649,8 @@ function ServicePopup({
         <div class="popup-notice" role="status">
           <div class="popup-notice-title pink">{statusLabel}</div>
           <div class="popup-notice-detail" id="status-detail">
-            {state.connectionMessage} (retrying)
+            {state.connectionMessage}
+            <button class="link-button" onClick={() => location.reload()}>Try again</button>
           </div>
         </div>
       )}

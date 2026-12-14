@@ -1,0 +1,194 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Publish the locally signed Android patch on GitHub
+        type: boolean
+      extension:
+        description: Publish the extension patch on GitHub
+        type: boolean
+      play:
+        description: Include Android and promote to closed Alpha
+        type: boolean
+      chrome:
+        description: Include extension and submit for Chrome review
+        type: boolean
+      dashboard:
+        description: Deploy the hosted dashboard
+        type: boolean
+      site:
+        description: Refresh website downloads
+        type: boolean
+      notes:
+        description: Release notes (required for packages, up to 500 characters)
+        type: string
+permissions: {}
+concurrency: killjoy-release
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      ci: ${{ steps.check.outputs.ci }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: 'true'
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if [[ "${{ inputs.android || inputs.play || inputs.extension || inputs.chrome }}" == true ]]; then
+            [[ "$NOTES" =~ [^[:space:]] && ${#NOTES} -le 500 ]] || exit 1
+          fi
+          if ! ci=$(bash scripts/ci/verified-run.sh); then
+            run=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" -f ref=main -F return_run_details=true --jq .workflow_run_id)
+            bash scripts/ci/wait-run.sh "$run"
+            ci=$(bash scripts/ci/verified-run.sh)
+          fi
+          echo "ci=$ci" >> "$GITHUB_OUTPUT"
+  android:
+    needs: verify
+    if: inputs.android || inputs.play
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.verify.outputs.ci }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          bash scripts/ci/verified-run.sh
+          python3 scripts/ci/release.py promote android
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-android
+          path: android.json
+          overwrite: true
+  play:
+    needs: android
+    if: inputs.play
+    uses: ./.github/workflows/store.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      product: android
+      publish: true
+      notes: ${{ inputs.notes }}
+  extension:
+    needs: verify
+    if: inputs.extension || inputs.chrome
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.verify.outputs.ci }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          bash scripts/ci/verified-run.sh
+          python3 scripts/ci/release.py promote extension
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-extension
+          path: extension.json
+          overwrite: true
+  chrome:
+    needs: extension
+    if: inputs.chrome
+    uses: ./.github/workflows/store.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      product: extension
+      publish: true
+      notes: ${{ inputs.notes }}
+  dashboard:
+    needs: verify
+    if: inputs.dashboard
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      TARGET: dashboard
+    # Dispatch directly so only Deploy receives the protected environment secrets.
+    steps: &deploy
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - name: Deploy the verified commit and collect its report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/dispatches" \
+            -f ref=main -F return_run_details=true -f "inputs[target]=$TARGET" \
+            -f "inputs[sha]=$GITHUB_SHA" --jq .workflow_run_id)
+          echo "https://github.com/$GITHUB_REPOSITORY/actions/runs/$run" >> "$GITHUB_STEP_SUMMARY"
+          result=0
+          bash scripts/ci/wait-run.sh "$run" || result=1
+          gh run download "$run" -n "deployment-$TARGET"
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: deployment-${{ env.TARGET }}
+          path: ${{ env.TARGET }}.json
+          overwrite: true
+  site:
+    needs: [verify, android, extension]
+    if: >-
+      !cancelled() && inputs.site && needs.verify.result == 'success' &&
+      (! (inputs.android || inputs.play) || needs.android.result == 'success') &&
+      (! (inputs.extension || inputs.chrome) || needs.extension.result == 'success')
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      TARGET: site
+    steps: *deploy
+  summary:
+    needs: [verify, android, extension, play, chrome, site, dashboard]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          pattern: '{deployment-*,release-android,release-extension,report-*}'
+          merge-multiple: true
+      - env:
+          JOBS: ${{ toJSON(needs) }}
+          CI_RUN: ${{ needs.verify.outputs.ci }}
+        run: |
+          jq -n --arg sha "$GITHUB_SHA" --arg ci "$CI_RUN" --argjson jobs "$JOBS" --slurpfile files <(find . -name '*.json' -exec cat {} +) \
+            '{commit: $sha, ci: $ci, jobs: ($jobs | map_values(.result)), reports: $files}' > manifest.tmp
+          mv manifest.tmp manifest.json
+          (echo '~~~json'; cat manifest.json; echo '~~~') >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-manifest-${{ github.run_attempt }}
+          path: manifest.json

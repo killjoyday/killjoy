@@ -575,7 +575,7 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
             value = reason,
             onValueChange = { reason = it.take(200) },
             label = { Text("Reason") },
-            placeholder = { Text("Enter a brief reason", color = colors.soft) },
+            placeholder = { Text("At least 3 characters", color = colors.soft) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )
