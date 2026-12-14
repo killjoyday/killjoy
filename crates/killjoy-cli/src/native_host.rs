@@ -44,6 +44,12 @@ pub enum HostRequest {
         #[serde(default)]
         video: bool,
     },
+    Decide {
+        id: u64,
+        domain: Option<String>,
+        section: Option<String>,
+        at: TimeMs,
+    },
     Heartbeat {
         #[serde(default)]
         id: Option<u64>,
@@ -115,6 +121,8 @@ pub enum HostResponse {
         decision: BrowserDecision,
     },
     HeartbeatAck {
+        #[serde(default)]
+        can_decide: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<u64>,
         browser: String,
@@ -430,6 +438,31 @@ async fn handle_request(
                 Err(err) => map_client_error(id, err),
             }
         }
+        HostRequest::Decide {
+            id,
+            domain,
+            section,
+            at,
+        } => {
+            let obs = BrowserObservation {
+                browser: default_browser.to_owned(),
+                domain,
+                section,
+                at,
+                title: None,
+                incognito: false,
+                audible: false,
+                video: false,
+            };
+            match client.browser_decide(&obs).await {
+                Ok(decision) => HostResponse::Decision {
+                    id: Some(id),
+                    browser: obs.browser,
+                    decision,
+                },
+                Err(err) => map_client_error(Some(id), err),
+            }
+        }
         HostRequest::Heartbeat {
             id,
             browser,
@@ -453,6 +486,7 @@ async fn handle_request(
                     id,
                     browser,
                     now: ack.now,
+                    can_decide: ack.can_decide,
                 },
                 Err(err) => map_client_error(id, err),
             }

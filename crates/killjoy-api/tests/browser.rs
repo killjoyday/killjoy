@@ -1,5 +1,5 @@
 //! Roundtrip tests for the browser extension local API endpoints
-//! (`POST /v1/browser/observation` and `POST /v1/browser/heartbeat`).
+//! (`POST /v1/browser/observation`, `/v1/browser/decide` and `/v1/browser/heartbeat`).
 
 #![cfg(unix)]
 
@@ -126,6 +126,9 @@ async fn browser_observation_and_heartbeat_roundtrip() {
         .await
         .unwrap();
     assert!(ack.now.0 > 0);
+    assert!(ack.can_decide);
+    let old: BrowserHeartbeatAck = serde_json::from_str(r#"{"now":1234}"#).unwrap();
+    assert!(!old.can_decide);
     assert_eq!(backend.browser_heartbeats().len(), 1);
     assert_eq!(backend.browser_heartbeats()[0].browser, "firefox");
     assert!(!backend.browser_heartbeats()[0].incognito_allowed);
@@ -166,6 +169,11 @@ async fn browser_observation_and_heartbeat_roundtrip() {
     assert!(yt_home.allowed);
     assert_eq!(yt_home.activity.service.as_deref(), Some("youtube"));
     assert_eq!(yt_home.hidden_sections, vec!["shorts".to_string()]);
+
+    // Rechecking the first address leaves the second visit in front.
+    let before = backend.browser_observations();
+    assert_eq!(client.browser_decide(&before[0]).await.unwrap(), blocked);
+    assert_eq!(backend.browser_observations(), before);
 
     // Scripted override takes precedence.
     backend.set_browser_decision(

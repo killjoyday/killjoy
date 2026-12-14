@@ -117,6 +117,18 @@ fn native_host_bridges_observations_heartbeats_watch_and_exits_cleanly() {
     assert_eq!(hb["browser"], "chromium");
     assert_eq!(server.backend.browser_heartbeats().len(), 1);
 
+    assert_eq!(hb["can_decide"], true);
+    write_native_frame(
+        &mut stdin,
+        &json!({
+            "id": 12, "type": "decide", "domain": "reddit.com", "section": null,
+            "at": 1_700_000_000_000i64,
+        }),
+    );
+    let check = read_until(&mut stdout, |m| m["id"] == 12);
+    assert_eq!(check["decision"]["restrictions"][0]["name"], "No Reddit");
+    assert!(server.backend.browser_observations().is_empty());
+
     // Send an observation for a blocked domain.
     write_native_frame(
         &mut stdin,

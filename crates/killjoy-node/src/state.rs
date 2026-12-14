@@ -9,10 +9,10 @@ use killjoy_catalog::Catalog;
 use killjoy_crypto::{new_event_id, open_event, rules_log, seal_event, CryptoError, Logged};
 use killjoy_engine::{Activity, Engine, Explanation, Facts, Now, Retention, RuleState};
 use killjoy_model::{
-    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
-    GrantPayload, Heartbeat, MappingOp, PersonId, RuleId, RuleKind, RuleTime, SilencePolicy,
-    Source, StreamClass, StreamId, StreamOp, TimeMs, Total, WantedKey, Zone, MODEL_VERSION,
-    RULES_LOG_TYPES,
+    Body, Capabilities, ClientId, ClientKind, Cmp, Contribution, CoreEvent, Decoded, Envelope,
+    EventId, GrantPayload, Heartbeat, MappingOp, PersonId, RuleId, RuleKind, RuleTime, Scope,
+    SilencePolicy, Source, StreamClass, StreamId, StreamOp, TimeMs, Total, WantedKey, Zone,
+    MODEL_VERSION, RULES_LOG_TYPES,
 };
 use killjoy_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
@@ -1460,9 +1460,40 @@ impl State {
         let mut explained: BTreeMap<RuleId, Option<Explanation>> = BTreeMap::new();
         let open_ends = self.open_foreground_ends();
         let starting = self.starting_to_count();
-        // A piece that ends where the open interval ends has stopped
-        // growing all the same if the person just went idle without sound.
-        let counting = self.tracker.counting();
+        // A local limit never produces a contribution. Plan its wake here
+        // too, so an uninterrupted visit ends at the threshold instead of
+        // waiting for the next periodic tick. No event needs to be sent.
+        if self.tracker.counting() {
+            for state in rules.iter().filter(|r| r.applies_here && !r.retired) {
+                let id = &state.rule.id;
+                for (index, agg) in killjoy_engine::aggregates(&state.rule)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if agg.scope != Scope::Local || agg.source != Source::TargetSeconds {
+                        continue;
+                    }
+                    let Some(value) = explained
+                        .entry(id.clone())
+                        .or_insert_with(|| self.engine.explain(&self.facts, now, id))
+                        .as_ref()
+                        .and_then(|e| e.aggregates.iter().find(|a| a.index as usize == index))
+                    else {
+                        continue;
+                    };
+                    let remaining = agg.value - value.own;
+                    if remaining < 0.0 || (remaining == 0.0 && agg.cmp != Cmp::Over) {
+                        continue;
+                    }
+                    if let Some(at) = self.growing_at(id, value, now, &open_ends, starting.as_ref())
+                    {
+                        let due =
+                            contribute::crossing(at, remaining, agg.cmp).max(now.time.plus(1));
+                        wake = Some(wake.map_or(due, |w| w.min(due)));
+                    }
+                }
+            }
+        }
         for c in contributions {
             let key = (c.rule.clone(), c.aggregate);
             let sent = self.published.contributions.get(&key).copied();
@@ -1479,29 +1510,8 @@ impl State {
                         .aggregates
                         .iter()
                         .find(|a| a.index == c.aggregate)?;
-                    // Still counting if a piece it counts is the interval
-                    // the tracker is growing, up to its end; or if that
-                    // interval has only just started (it has no length to
-                    // count yet) on something the rule counts, while the
-                    // person is there or it plays sound.
-                    let growing = explained
-                        .counted
-                        .iter()
-                        .filter(|piece| counting && open_ends.get(&piece.event) == Some(&piece.end))
-                        .map(|piece| piece.end)
-                        .max()
-                        .or_else(|| {
-                            let (at, activity) = starting.as_ref()?;
-                            self.engine
-                                .rule_matches_activity(
-                                    &self.facts,
-                                    now,
-                                    &c.rule,
-                                    &self.facts.this_device,
-                                    activity,
-                                )
-                                .then_some(*at)
-                        });
+                    let growing =
+                        self.growing_at(&c.rule, explained, now, &open_ends, starting.as_ref());
                     Some(contribute::Reading {
                         now: now.time,
                         window_start: c.window_start,
@@ -1546,6 +1556,42 @@ impl State {
             }
         }
         Ok(wake)
+    }
+
+    fn growing_at(
+        &self,
+        rule: &RuleId,
+        explained: &killjoy_engine::ExplainedAggregate,
+        now: &Now,
+        open_ends: &BTreeMap<EventId, TimeMs>,
+        starting: Option<&(TimeMs, Activity)>,
+    ) -> Option<TimeMs> {
+        if !self.tracker.counting() {
+            return None;
+        }
+        // Still counting if a piece it counts is the interval
+        // the tracker is growing, up to its end; or if that
+        // interval has only just started (it has no length to
+        // count yet) on something the rule counts, while the
+        // person is there or it plays sound.
+        explained
+            .counted
+            .iter()
+            .filter(|piece| open_ends.get(&piece.event) == Some(&piece.end))
+            .map(|piece| piece.end)
+            .max()
+            .or_else(|| {
+                let (at, activity) = starting?;
+                self.engine
+                    .rule_matches_activity(
+                        &self.facts,
+                        now,
+                        rule,
+                        &self.facts.this_device,
+                        activity,
+                    )
+                    .then_some(*at)
+            })
     }
 
     /// The ends of the foreground and mini viewer intervals the tracker is

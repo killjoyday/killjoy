@@ -652,9 +652,13 @@ Response:
 
 `bad_request` if `browser` is empty. Backends that do not implement browser endpoints return `unavailable`.
 
+### `POST /browser/decide`
+
+Check a site without changing the browser's last observation, usage tracker, or heartbeat. The request and response have the same shape as `/browser/observation`. The native host supplies its browser identity and sends only the domain, section and time of the check. A saved address or another window can therefore be checked without recording a visit.
+
 ### `POST /browser/heartbeat`
 
-Report that the Killjoy extension is installed, enabled and whether it is allowed in private windows. Sent when the extension starts and every minute thereafter.
+Report that the Killjoy extension is installed, enabled and whether it is allowed in private windows. Sent when the extension starts and every 30 seconds thereafter.
 
 Body:
 
@@ -672,7 +676,8 @@ Response:
 
 ```jsonc
 {
-  "now": 1796500000000           // the node's current time estimate
+  "now": 1796500000000,          // the node's current time estimate
+  "can_decide": true             // supports /browser/decide, false if absent
 }
 ```
 

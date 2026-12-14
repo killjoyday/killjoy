@@ -1,5 +1,5 @@
 //! Request and response types for the browser extension endpoints
-//! (`POST /v1/browser/observation` and `POST /v1/browser/heartbeat`).
+//! (`POST /v1/browser/observation`, `/v1/browser/decide` and `/v1/browser/heartbeat`).
 
 use killjoy_engine::Activity;
 use killjoy_model::{Action, RuleId, TimeMs};
@@ -124,6 +124,9 @@ impl BrowserHeartbeat {
 /// Response to `POST /v1/browser/heartbeat`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserHeartbeatAck {
+    /// Both the node and the native host must support read-only tab checks.
+    #[serde(default)]
+    pub can_decide: bool,
     /// Current node time estimate, in milliseconds since the Unix epoch.
     pub now: TimeMs,
 }

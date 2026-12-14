@@ -215,6 +215,13 @@ impl Backend for Node {
         Ok(Node::browser_observation(self, observation).await?)
     }
 
+    async fn browser_decide(
+        &self,
+        observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        Ok(Node::browser_decide(self, &observation).await?)
+    }
+
     async fn browser_heartbeat(
         &self,
         heartbeat: BrowserHeartbeat,
