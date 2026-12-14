@@ -220,8 +220,8 @@ function TermsFields({ terms, setTerms, fixedEnd, usesDay }: { terms: TermsState
           : 'Once added, this block stays active for this long after you ask to remove it. Pick a wait that outlasts a passing urge.'}
       </p>
       <div class="fields">
-        <Field label="Wait before removal">
-          <DurationInput label="Removal delay" value={terms.delayMs} onChange={(delayMs) => setTerms({ ...terms, delayMs })} />
+        <Field label="Notice required">
+          <DurationInput label="Notice required" value={terms.delayMs} onChange={(delayMs) => setTerms({ ...terms, delayMs })} />
         </Field>
       </div>
       {usesDay && (
