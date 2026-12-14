@@ -157,8 +157,10 @@ jobs:
           merge-multiple: true
       - env:
           JOBS: ${{ toJSON(needs) }}
+          CI_RUN: ${{ needs.verify.outputs.ci }}
         run: |
-          jq -n --arg sha "$GITHUB_SHA" --argjson jobs "$JOBS" --slurpfile files <(find . -name '*.json' -exec cat {} +)             '{commit: $sha, jobs: ($jobs | map_values(.result)), reports: $files}' > manifest.tmp
+          jq -n --arg sha "$GITHUB_SHA" --arg ci "$CI_RUN" --argjson jobs "$JOBS" --slurpfile files <(find . -name '*.json' -exec cat {} +) \
+            '{commit: $sha, ci: $ci, jobs: ($jobs | map_values(.result)), reports: $files}' > manifest.tmp
           mv manifest.tmp manifest.json
           (echo '~~~json'; cat manifest.json; echo '~~~') >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

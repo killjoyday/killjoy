@@ -17,6 +17,6 @@ def failures(jobs, full):
 
 
 if __name__ == "__main__":
-    errors = failures(json.loads(os.environ["JOBS"]), os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+    errors = failures(json.loads(os.environ["JOBS"]), os.environ["GITHUB_EVENT_NAME"] in ("workflow_dispatch", "schedule"))
     if errors:
         raise SystemExit("\n".join(errors))

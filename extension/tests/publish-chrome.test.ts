@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extRoot } from "../scripts/build.mjs";
-import { formatStatusOutput, parseArgs } from "../scripts/publish-chrome.mjs";
+import { alreadySubmitted, formatStatusOutput, parseArgs } from "../scripts/publish-chrome.mjs";
 
 const scriptPath = path.join(extRoot, "scripts", "publish-chrome.mjs");
 
@@ -82,5 +82,16 @@ describe("publish-chrome.mjs CLI safety and --status", () => {
     expect(out).toContain("PENDING_REVIEW (version 0.1.1)");
     expect(out).toContain("SUCCEEDED");
     expect(out).toContain("MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtestkey");
+  });
+});
+
+describe("Chrome release retries", () => {
+  it("keeps a pending review intact, including when the same job is retried", () => {
+    const revision = { state: "PENDING_REVIEW", distributionChannels: [{ crxVersion: "1.2.3" }] };
+    expect(alreadySubmitted({ submittedItemRevisionStatus: revision }, "1.2.3")).toBe(true);
+    expect(() => alreadySubmitted({ submittedItemRevisionStatus: revision }, "1.2.4")).toThrow(/pending/);
+    const published = { publishedItemRevisionStatus: { ...revision, state: "PUBLISHED" } };
+    expect(alreadySubmitted(published, "1.2.3")).toBe(true);
+    expect(alreadySubmitted(published, "1.2.4")).toBe(false);
   });
 });

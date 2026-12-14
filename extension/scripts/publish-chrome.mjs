@@ -241,6 +241,15 @@ function report(data) {
   }
 }
 
+export function alreadySubmitted(status, version) {
+  const matches = (revision) => revision?.distributionChannels?.some(ch => ch.crxVersion === version);
+  if (matches(status.publishedItemRevisionStatus)) return true;
+  const pending = status.submittedItemRevisionStatus;
+  if (!pending || ["REJECTED", "CANCELLED"].includes(pending.state)) return false;
+  if (matches(pending) && ["PENDING_REVIEW", "STAGED"].includes(pending.state)) return true;
+  throw new Error("Another Chrome review is pending. Retry after it clears.");
+}
+
 async function main() {
   const { zipPath, publish, status } = parseArgs(process.argv.slice(2));
   const cfg = readConfig(process.env);
@@ -270,15 +279,9 @@ async function main() {
   if (publish) {
     const before = await fetchStatus(cfg, accessToken);
     report(before);
-    const matches = (revision) => revision?.distributionChannels?.some(ch => ch.crxVersion === pkg.version);
-    const pending = before.submittedItemRevisionStatus;
-    if (matches(before.publishedItemRevisionStatus) ||
-        (matches(pending) && ["PENDING_REVIEW", "STAGED", "IN_REVIEW", "PENDING_PUBLISH"].includes(pending.state))) {
+    if (alreadySubmitted(before, pkg.version)) {
       console.log("This version is already published or submitted.");
       return;
-    }
-    if (pending && !["DRAFT", "REJECTED", "CANCELLED"].includes(pending.state)) {
-      throw new Error("Another Chrome review is pending. Retry after it clears.");
     }
   }
   const uploaded = await uploadZip(cfg, accessToken, zipBytes);
@@ -295,6 +298,9 @@ async function main() {
   console.log(`Submitting item ${cfg.extensionId} for Chrome Web Store review…`);
   const published = await publishDraft(cfg, accessToken);
   report(await fetchStatus(cfg, accessToken));
+  if (!["PENDING_REVIEW", "STAGED", "PUBLISHED"].includes(published.state)) {
+    throw new Error(`Unexpected Chrome publish state: ${published.state}`);
+  }
   console.log(`Publish request accepted (state=${published.state ?? "submitted"}).`);
 }
 
