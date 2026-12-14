@@ -21,6 +21,7 @@ import {
   storageGet,
   storageSet,
 } from "./browser-api";
+import { TabChecks, type CheckResult } from "./tab-checks";
 import { DecisionCache } from "./cache";
 import { ActivityDebouncer, type ActivitySnapshot } from "./debouncer";
 import { DeviceRuntime, type ApiResult, type WatchMessage } from "./device-runtime";
@@ -124,11 +125,11 @@ let connectionState: ConnectionState = "connecting";
 let connectionMessage = "Connecting to Killjoy service…";
 let detectedBrowser: string | null = null;
 let incognitoAllowed = false;
-let windowFocused = true;
 let idleState: chrome.idle.IdleState = "active";
 
 /** What is reported when no tab is in front: the window isn't focused or the screen is locked. */
 const NOTHING: ActivitySnapshot = {
+  unfocused: true,
   domain: null,
   section: null,
   title: null,
@@ -136,16 +137,6 @@ const NOTHING: ActivitySnapshot = {
   audible: false,
   video: false,
 };
-
-/**
- * Whether the person could be looking at the focused window's active tab.
- * Idle still counts: the node decides whether idle time is usage (it is
- * while the tab plays sound or a video the person can see), so the site
- * keeps being reported.
- */
-function attending(): boolean {
-  return windowFocused && idleState !== "locked";
-}
 
 let nextRequestId = 1;
 let reconnectBackoffMs = 1_000;
@@ -156,7 +147,6 @@ const deferredWatchMessages: WatchMessage[] = [];
 
 const pendingRequests = new Map<number, PendingRequest>();
 const tabActions = new Map<number, PageActionPayload>();
-const restoringTabs = new Set<number>();
 // Tabs that already passed wait/intent on a given (domain, section, rule) during this visit.
 const passedFriction = new Map<string, number>();
 const watchPorts = new Set<chrome.runtime.Port>();
@@ -205,17 +195,6 @@ let decisionCache = new DecisionCache();
 /** Playing videos reported by each tab's frames (`watch.ts`). */
 const tabVideos = new TabVideos();
 let activeTabId: number | null = null;
-let activeTabUrl: string | null = null;
-
-function scheduleDeviceRecheck(): void {
-  setTimeout(() => {
-    if (extensionMode !== "device") return;
-    debouncer.resetHistory();
-    void observeCurrentActiveTab({ immediate: true, force: true });
-    void recheckBlockedTabs();
-  }, 50);
-}
-
 function flushDeferredWatchMessages(): void {
   if (deferredWatchMessages.length === 0) return;
   const queued = deferredWatchMessages.splice(0, deferredWatchMessages.length);
@@ -240,7 +219,7 @@ const deviceRuntime = new DeviceRuntime({
       deferredRecheck = true;
       return;
     }
-    scheduleDeviceRecheck();
+    scheduleReconciliation();
   },
   onAccountJoined: () => {
     if (extensionMode === "none") {
@@ -250,7 +229,7 @@ const deviceRuntime = new DeviceRuntime({
 });
 
 const debouncer = new ActivityDebouncer(DEBOUNCE_MS, (snapshot) => {
-  void sendObservation(snapshot, activeTabId, activeTabUrl);
+  void sendObservation(snapshot);
 });
 
 function broadcastWatchMessage(msg: WatchMessage): void {
@@ -277,14 +256,25 @@ async function init(): Promise<void> {
   const probe = await probeNativeHost(STARTUP_PROBE_TIMEOUT_MS);
   if (probe) {
     await enterServiceMode(probe.port, probe.firstMessage);
+  } else if (persistedMode.desktop) {
+    // A worker restart during a host outage must not discard known blocks
+    // or resume a browser device that was replaced by the desktop.
+    extensionMode = "service";
+    setConnection("host_disconnected", "Killjoy service is not running");
+    api.alarms?.create(HEARTBEAT_ALARM, { periodInMinutes: 0.5 });
+    scheduleReconnect();
+    await reconcile(true);
   } else {
     let shouldRunDevice = persistedMode.standalone;
-    if (!shouldRunDevice && (await deviceRuntime.hasPersistedDatabase())) {
+    if (!shouldRunDevice) {
       try {
-        await deviceRuntime.ensureOpen({ startRunLoop: false });
-        shouldRunDevice = await deviceRuntime.hasAccount();
+        if (await deviceRuntime.hasPersistedDatabase()) {
+          await deviceRuntime.ensureOpen({ startRunLoop: false });
+          shouldRunDevice = await deviceRuntime.hasAccount();
+        }
       } catch {
-        shouldRunDevice = false;
+        // Keep enforcing known blocks while the local database recovers.
+        shouldRunDevice = true;
       }
     }
     if (shouldRunDevice) {
@@ -413,17 +403,22 @@ async function enterServiceMode(
   activePort: chrome.runtime.Port,
   firstMessage: HostResponse
 ): Promise<void> {
-  await handleDesktopTakeoverIfNeeded();
+  if (!persistedMode.desktop) {
+    // Missing browser storage must not prevent a working host from enforcing.
+    await handleDesktopTakeoverIfNeeded().catch(() => {});
+    persistedMode.desktop = true;
+    await savePersistedMode();
+  }
 
   extensionMode = "service";
   api.alarms?.clear(DEVICE_TICK_ALARM);
   api.alarms?.clear(SERVICE_PROBE_ALARM);
-  api.alarms?.create(HEARTBEAT_ALARM, { periodInMinutes: 1 });
+  api.alarms?.create(HEARTBEAT_ALARM, { periodInMinutes: 0.5 });
 
   attachNativePort(activePort);
-  handleHostMessage(firstMessage);
-  await sendHeartbeat();
-  await observeCurrentActiveTab({ immediate: true, force: true });
+  handleHostMessage(firstMessage, true);
+  if (firstMessage.type !== "heartbeat_ack") await sendHeartbeat();
+  await reconcile(true);
   broadcastWatchMessage({ kind: "status" });
 }
 
@@ -439,11 +434,15 @@ async function enterDeviceMode(): Promise<void> {
   api.alarms?.create(DEVICE_TICK_ALARM, { periodInMinutes: 0.5 });
   api.alarms?.create(SERVICE_PROBE_ALARM, { periodInMinutes: 5 });
 
-  await deviceRuntime.ensureOpen({ startRunLoop: true });
-  await deviceRuntime.observeIdleState(idleState);
+  try {
+    await deviceRuntime.ensureOpen({ startRunLoop: true });
+    await deviceRuntime.observeIdleState(idleState);
+  } catch {
+    // Foreground observations and decisions both retry opening the database.
+    setConnection("service_unavailable", "Cannot open the browser database");
+  }
   debouncer.resetHistory();
-  await observeCurrentActiveTab({ immediate: true, force: true });
-  await recheckBlockedTabs();
+  await reconcile(true);
 }
 
 function enterNoneMode(): void {
@@ -476,8 +475,10 @@ async function probeForLaterDesktopService(): Promise<boolean> {
 }
 
 function attachNativePort(nextPort: chrome.runtime.Port): void {
+  canDecide = false;
   port = nextPort;
   nextPort.onMessage.addListener((raw: unknown) => {
+    if (port !== nextPort) return;
     const msg = parseHostResponse(raw);
     if (!msg) return;
     handleHostMessage(msg);
@@ -485,7 +486,9 @@ function attachNativePort(nextPort: chrome.runtime.Port): void {
 
   nextPort.onDisconnect.addListener(() => {
     const errMsg = api.runtime.lastError?.message ?? "Native messaging host disconnected";
+    if (port !== nextPort) return;
     port = null;
+    canDecide = false;
     rejectAllPending(new Error(errMsg));
     if (extensionMode === "service") {
       setConnection("host_disconnected", errMsg);
@@ -525,8 +528,7 @@ function scheduleReconnect(): void {
     if (!port && extensionMode === "service") {
       connectNativeHost();
       if (port) {
-        void sendHeartbeat();
-        void observeCurrentActiveTab({ immediate: true, force: true });
+        void sendHeartbeat().then(() => reconcile(true));
       }
     }
   }, delayMs);
@@ -569,7 +571,7 @@ function sendHostRequest(req: HostRequest, timeoutMs = 5_000): Promise<HostRespo
   if (extensionMode !== "service") {
     return Promise.reject(new Error("Native host is not active in this mode"));
   }
-  if (!port) {
+  if (!port && reconnectTimer === null) {
     connectNativeHost();
   }
   if (!port) {
@@ -579,7 +581,17 @@ function sendHostRequest(req: HostRequest, timeoutMs = 5_000): Promise<HostRespo
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingRequests.delete(id);
-      reject(new Error("Native host request timed out"));
+      const error = new Error("Native host request timed out");
+      reject(error);
+      if (req.type === "heartbeat" && port) {
+        const stale = port;
+        port = null;
+        canDecide = false;
+        rejectAllPending(error);
+        setConnection("host_disconnected", error.message);
+        scheduleReconnect();
+        stale.disconnect();
+      }
     }, timeoutMs);
     pendingRequests.set(id, { resolve, reject, timer });
     try {
@@ -592,7 +604,7 @@ function sendHostRequest(req: HostRequest, timeoutMs = 5_000): Promise<HostRespo
   });
 }
 
-function handleHostMessage(msg: HostResponse): void {
+function handleHostMessage(msg: HostResponse, initial = false): void {
   if ("id" in msg && typeof msg.id === "number") {
     const pending = pendingRequests.get(msg.id);
     if (pending) {
@@ -608,12 +620,18 @@ function handleHostMessage(msg: HostResponse): void {
       detectedBrowser = msg.browser;
       reconnectBackoffMs = 1_000;
       setConnection("connected", "Connected to Killjoy service");
-      void sendHeartbeat();
+      debouncer.resetHistory();
+      if (!initial) void sendHeartbeat().then(() => reconcile(true));
       break;
     case "service_unavailable":
       setConnection("service_unavailable", msg.message || "Killjoy service is not running");
       break;
     case "heartbeat_ack":
+      if (!initial && (connectionState !== "connected" || canDecide !== (msg.can_decide === true))) {
+        debouncer.resetHistory();
+        scheduleReconciliation();
+      }
+      canDecide = msg.can_decide === true;
       detectedBrowser = msg.browser;
       reconnectBackoffMs = 1_000;
       setConnection("connected", "Connected to Killjoy service");
@@ -630,9 +648,7 @@ function handleHostMessage(msg: HostResponse): void {
       }
       break;
     case "recheck":
-      debouncer.resetHistory();
-      void observeCurrentActiveTab({ immediate: true, force: true });
-      void recheckBlockedTabs();
+      scheduleReconciliation();
       broadcastWatchMessage({ kind: msg.reason === "decision" ? "decision" : "rules" });
       break;
     default:
@@ -662,185 +678,172 @@ async function sendHeartbeat(): Promise<void> {
   }
 }
 
+let foregroundGeneration = 0;
+let canDecide = false;
+const checks = new TabChecks(checkTab);
+const privateCache = new DecisionCache();
+
+// Keep Killjoy settings and sign-in returns available under a browser-wide
+// block. Their fragments may contain credentials. Never copy them to a block page.
+function isSite(raw: string): boolean {
+  if (!/^https?:\/\//i.test(raw) || !URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  if (url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
+      ["/", "/return", "/account/return"].includes(url.pathname)) return false;
+  return !parseAccountReturnTab(raw);
+}
+
+function snapshot(tab: chrome.tabs.Tab): ActivitySnapshot {
+  const { domain, section } = classifyUrl(tab.url);
+  return {
+    domain, section,
+    title: tab.incognito ? null : (tab.title ?? null),
+    incognito: Boolean(tab.incognito),
+    audible: Boolean(tab.audible),
+    video: tab.id !== undefined && tabVideos.watching(tab.id),
+  };
+}
+
+// Only this path feeds the tracker. An active tab exists in *every* window.
+// Query the actual foreground instead of trusting an event's tab or URL.
 async function observeCurrentActiveTab(
   options: { immediate?: boolean; force?: boolean } = {}
 ): Promise<void> {
   if (extensionMode !== "service" && extensionMode !== "device") return;
-
-  if (!attending()) {
-    activeTabUrl = null;
-    debouncer.update(NOTHING, options);
-    return;
-  }
-
+  const generation = ++foregroundGeneration;
   const win = await getLastFocusedWindow();
-  if (!win || win.id === undefined || win.focused === false) {
-    activeTabUrl = null;
-    debouncer.update(NOTHING, options);
-    return;
-  }
-
-  const tabs = await queryTabs({ active: true, windowId: win.id });
-  const tab = tabs[0];
-  if (!tab || tab.id === undefined) {
-    activeTabId = null;
-    activeTabUrl = null;
-    debouncer.update(NOTHING, options);
-    return;
-  }
-
-  observeTab(tab, options);
+  const tab = win?.focused && win.id !== undefined && idleState !== "locked"
+    ? (await queryTabs({ active: true, windowId: win.id }))[0]
+    : undefined;
+  if (generation !== foregroundGeneration) return;
+  const changed = activeTabId !== (tab?.id ?? null);
+  activeTabId = tab?.id ?? null;
+  const web = tab?.url && isSite(tab.url);
+  debouncer.update(web ? snapshot(tab) : NOTHING, options);
+  if (changed && tab?.id !== undefined) void checks.request(tab.id, false);
 }
 
-function observeTab(
-  tab: chrome.tabs.Tab,
-  options: { immediate?: boolean; force?: boolean } = {}
-): void {
-  if (extensionMode !== "service" && extensionMode !== "device") return;
-
-  const tabId = tab.id ?? null;
-  const rawUrl = tab.url ?? null;
-  activeTabId = tabId;
-  activeTabUrl = rawUrl;
-
-  if (!rawUrl || rawUrl.startsWith(extensionOrigin)) {
-    debouncer.update(
-      { ...NOTHING, incognito: Boolean(tab.incognito) },
-      options
-    );
-    return;
-  }
-
-  const classified = classifyUrl(rawUrl);
-  const snapshot: ActivitySnapshot = {
-    domain: classified.domain,
-    section: classified.section,
-    title: tab.incognito ? null : (tab.title ?? null),
-    incognito: Boolean(tab.incognito),
-    audible: Boolean(tab.audible),
-    video: tabId !== null && tabVideos.watching(tabId),
-  };
-
-  // Fail closed immediately if this site is already known to be restricted in cache.
-  const cachedRestricted = decisionCache.hasActiveRestriction(
-    classified.domain,
-    classified.section,
-    Date.now()
-  );
-  if (cachedRestricted && tabId !== null) {
-    const cached = decisionCache.lookup(
-      classified.domain,
-      classified.section,
-      classified.service,
-      Date.now()
-    );
-    if (cached) {
-      void enforceDecisionOnTab(tabId, rawUrl, classified.service, cached);
-    }
-  }
-
-  debouncer.update(snapshot, {
-    immediate: Boolean(options.immediate || cachedRestricted),
-    force: options.force,
-  });
-}
-
-async function sendObservation(
-  snapshot: ActivitySnapshot,
-  tabId: number | null,
-  tabUrl: string | null
-): Promise<void> {
-  if (extensionMode === "device") {
-    await sendDeviceObservation(snapshot, tabId, tabUrl);
-    return;
-  }
-  if (extensionMode !== "service") return;
-
-  const classified = classifyUrl(tabUrl);
-  const req = buildObservationRequest(nextRequestId++, {
-    domain: snapshot.domain,
-    section: snapshot.section,
-    title: snapshot.title,
-    at: Date.now(),
-    incognito: snapshot.incognito,
-    audible: snapshot.audible,
-    video: snapshot.video,
-  });
-
+async function sendObservation(activity: ActivitySnapshot): Promise<void> {
   try {
-    const resp = await sendHostRequest(req);
-    if (resp.type === "decision") {
-      detectedBrowser = resp.browser;
-      setConnection("connected", "Connected to Killjoy service");
-      decisionCache.record(snapshot.domain, snapshot.section, resp.decision);
-      await persistCache();
-      if (tabId !== null && tabUrl) {
-        const service = resp.decision.activity.service ?? classified.service;
-        await enforceDecisionOnTab(tabId, tabUrl, service, resp.decision);
+    if (extensionMode === "device") {
+      if (activity.unfocused) await deviceRuntime.observeUnfocused();
+      else await deviceRuntime.observeTab({ ...activity, at: Date.now() });
+      if (extensionMode === "device" && connectionState !== "connected") {
+        setConnection("connected", "Running on this browser");
       }
-      return;
-    }
-    if (resp.type === "service_unavailable") {
-      setConnection("service_unavailable", resp.message);
-      await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
+    } else if (extensionMode === "service") {
+      const response = await sendHostRequest(
+        buildObservationRequest(nextRequestId++, { ...activity, at: Date.now() })
+      );
+      if (response.type !== "decision") debouncer.resetHistory();
     }
   } catch {
-    await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
+    debouncer.resetHistory();
   }
 }
 
-async function sendDeviceObservation(
-  snapshot: ActivitySnapshot,
-  tabId: number | null,
-  tabUrl: string | null
-): Promise<void> {
-  if (!attending() || (tabUrl !== null && tabUrl.startsWith(extensionOrigin))) {
-    try {
-      await deviceRuntime.observeUnfocused();
-    } catch {
-      // Ignore transient errors during shutdown/reload.
-    }
-    return;
-  }
+let reconciliation: ReturnType<typeof setTimeout> | undefined;
 
-  const classified = classifyUrl(tabUrl);
-  try {
-    const decision = await deviceRuntime.observeTab({
-      domain: snapshot.domain,
-      section: snapshot.section,
-      title: snapshot.title,
-      at: Date.now(),
-      incognito: snapshot.incognito,
-      audible: snapshot.audible,
-      video: snapshot.video,
+function scheduleReconciliation(): void {
+  checks.invalidateAll();
+  if (reconciliation !== undefined) return;
+  reconciliation = setTimeout(() => {
+    reconciliation = undefined;
+    void reconcile();
+  }, 50);
+}
+
+async function reconcile(force = false): Promise<void> {
+  if (extensionMode !== "service" && extensionMode !== "device") return;
+  await observeCurrentActiveTab({ immediate: true, force });
+  // Check visible pages in all windows, plus saved pages that might reopen.
+  // Inactive web tabs get checked on activation. Don't wake discarded tabs.
+  for (const tab of await queryTabs({})) {
+    if (tab.id !== undefined && !tab.discarded && (tab.active || tab.url?.startsWith(blockedPageBase))) {
+      void checks.request(tab.id);
+    }
+  }
+}
+
+async function decide(
+  tab: chrome.tabs.Tab, original: string, current: () => boolean
+): Promise<BrowserDecision | null> {
+  const { domain, section } = classifyUrl(original);
+  const at = Date.now();
+  if (extensionMode === "device") {
+    return deviceRuntime.decideTab({
+      ...NOTHING, domain, section, at, incognito: Boolean(tab.incognito),
     });
-    decisionCache.record(snapshot.domain, snapshot.section, decision);
-    await persistCache();
-    if (tabId !== null && tabUrl) {
-      const service = decision.activity.service ?? classified.service;
-      await enforceDecisionOnTab(tabId, tabUrl, service, decision);
+  }
+  if (extensionMode !== "service" || !port) return null;
+  let response: HostResponse;
+  if (canDecide) {
+    response = await sendHostRequest({ type: "decide", id: nextRequestId++, domain, section, at });
+  } else {
+    // Older hosts only know observations. Never invent one for a saved
+    // address or an unfocused window. The person can revisit a saved URL.
+    if (tab.url !== original || !tab.active || idleState === "locked") return null;
+    const generation = foregroundGeneration;
+    const win = await getLastFocusedWindow();
+    if (!current() || generation !== foregroundGeneration || !win?.focused || win.id !== tab.windowId) {
+      return null;
     }
-  } catch {
-    await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
+    response = await sendHostRequest(buildObservationRequest(nextRequestId++, { ...snapshot(tab), at }));
   }
+  return response.type === "decision" ? response.decision : null;
 }
 
-async function enforceFromCache(
-  tabId: number | null,
-  tabUrl: string | null,
-  domain: string | null,
-  section: string | null,
-  service: string | null
-): Promise<void> {
-  if (tabId === null || !tabUrl) return;
-  const cached = decisionCache.lookup(domain, section, service, Date.now());
-  if (cached) {
-    await enforceDecisionOnTab(tabId, tabUrl, service, cached);
-  }
-}
+async function checkTab(tabId: number, current: () => boolean): Promise<CheckResult> {
+  if (extensionMode !== "service" && extensionMode !== "device") return "done";
+  const tab = await getTab(tabId);
+  if (!current() || !tab?.url || tab.discarded) return "done";
+  const blocked = tab.url.startsWith(`${blockedPageBase}?`);
+  if (!blocked && !tab.active) return "done";
+  if (tab.pendingUrl) return "retry";
+  const params = blocked ? new URL(tab.url).searchParams : null;
+  if (params?.get("action") === "wait" || params?.get("action") === "intent") return "done";
+  const original = blocked ? params?.get("url") : tab.url;
+  if (!original || !isSite(original)) return "done";
+  const classified = classifyUrl(original);
+  const mode = extensionMode;
+  const live = await decide(tab, original, current).catch(() => null);
+  if (!current() || mode !== extensionMode) return "changed";
 
-async function persistCache(): Promise<void> {
-  await storageSet({ [CACHE_STORAGE_KEY]: decisionCache.toJSON() });
+  // This lookup is the last await before updating, closing or restoring.
+  const latest = await getTab(tabId);
+  if (!latest || !current()) return "done";
+  if (latest.pendingUrl) return "retry";
+  if (latest.url !== tab.url || latest.windowId !== tab.windowId) {
+    // A replacement block page is already protected and requests its own check.
+    return latest.url?.startsWith(blockedPageBase) ? "done" : "changed";
+  }
+  if (!blocked && !latest.active) return "done";
+
+  const cache = tab.incognito ? privateCache : decisionCache;
+  const { domain, section, service } = classified;
+  if (live) {
+    // A live allowance always wins over a stale cached block. Private
+    // browsing never adds domains to persistent extension storage.
+    if (cache.record(domain, section, live) && !tab.incognito) {
+      void storageSet({ [CACHE_STORAGE_KEY]: cache.toJSON() });
+    }
+    if (blocked && !resolveEnforcement(live).block) {
+      await api.tabs.update(tabId, { url: original });
+      return "restored";
+    }
+    await enforceDecisionOnTab(tabId, original, live.activity.service ?? service, live, tab.url);
+    return "done";
+  }
+
+  if (!blocked) {
+    const cached = cache.lookup(domain, section, service, Date.now())
+      ?? (tab.incognito ? decisionCache.lookup(domain, section, service, Date.now()) : null);
+    if (cached) await enforceDecisionOnTab(tabId, original, service, cached, tab.url);
+  }
+  // Disconnected hosts have a single reconnect loop. Retrying per page
+  // during an outage would grow the request queue without making progress.
+  return extensionMode === "device" || (canDecide && connectionState === "connected")
+    ? "retry" : "done";
 }
 
 async function enforceDecisionOnTab(
@@ -848,35 +851,13 @@ async function enforceDecisionOnTab(
   originalUrl: string,
   service: string | null,
   decision: BrowserDecision,
-  expectedBlockedUrl?: string
+  currentUrl: string
 ): Promise<void> {
-  // Confirm the tab is still on the same URL (avoid clobbering a newer navigation).
-  const currentTab = await getTab(tabId);
-  if (!currentTab || !currentTab.url) return;
-  // Never block or close Killjoy's own extension pages (such as app.html), even
-  // under a fail-closed missing-rules block, so the user can always reach the
-  // dashboard to inspect or release missing rules.
-  if (
-    originalUrl.startsWith(extensionOrigin) ||
-    (currentTab.url.startsWith(extensionOrigin) && !currentTab.url.startsWith(blockedPageBase))
-  ) {
-    return;
-  }
-  if (expectedBlockedUrl) {
-    if (currentTab.url !== expectedBlockedUrl || currentTab.pendingUrl) return;
-  } else if (currentTab.url !== originalUrl && !currentTab.url.startsWith(blockedPageBase)) {
-    return;
-  }
-
   const enforcement: EffectiveEnforcement = resolveEnforcement(decision);
 
   if (enforcement.block) {
     if (enforcement.block.action.close) {
-      try {
-        await api.tabs.remove(tabId);
-      } catch {
-        // Tab may already be closed.
-      }
+      await api.tabs.remove(tabId);
       return;
     }
     const params = new URLSearchParams();
@@ -894,7 +875,7 @@ async function enforceDecisionOnTab(
       params.set("section", decision.activity.section);
     }
     const targetUrl = `${blockedPageBase}?${params.toString()}`;
-    if (currentTab.url !== targetUrl) {
+    if (currentUrl !== targetUrl) {
       tabActions.delete(tabId);
       await api.tabs.update(tabId, { url: targetUrl });
     }
@@ -953,99 +934,6 @@ function frictionKey(tabId: number, domain: string | null, rule: string): string
 
 function hasPassedFriction(tabId: number, domain: string | null, rule: string): boolean {
   return passedFriction.has(frictionKey(tabId, domain, rule));
-}
-
-async function recheckBlockedTabs(): Promise<void> {
-  if (extensionMode !== "service" && extensionMode !== "device") return;
-  const tabs = await queryTabs({});
-  for (const tab of tabs) {
-    if (tab.id === undefined || !tab.url || !tab.url.startsWith(blockedPageBase)) {
-      continue;
-    }
-    await recheckSingleBlockedTab(tab.id, tab.url, Boolean(tab.incognito));
-  }
-}
-
-async function recheckSingleBlockedTab(
-  tabId: number,
-  blockedUrl: string,
-  incognito: boolean
-): Promise<boolean> {
-  if (!blockedUrl.startsWith(`${blockedPageBase}?`)) return false;
-  await modeReady;
-  let originalUrl: string | null = null;
-  try {
-    originalUrl = new URL(blockedUrl).searchParams.get("url");
-  } catch {
-    return false;
-  }
-  if (!originalUrl) return false;
-  const classified = classifyUrl(originalUrl);
-
-  let decision: BrowserDecision | null = null;
-  if (extensionMode === "device") {
-    try {
-      decision = await deviceRuntime.decideTab({
-        domain: classified.domain,
-        section: classified.section,
-        title: null,
-        at: Date.now(),
-        incognito,
-        audible: false,
-        video: false,
-      });
-    } catch {
-      return false;
-    }
-  } else if (extensionMode === "service") {
-    const req = buildObservationRequest(nextRequestId++, {
-      domain: classified.domain,
-      section: classified.section,
-      title: null,
-      at: Date.now(),
-      incognito,
-      audible: false,
-      video: false,
-    });
-    try {
-      const resp = await sendHostRequest(req);
-      if (resp.type !== "decision") return false;
-      decision = resp.decision;
-    } catch {
-      return false;
-    }
-  } else {
-    return false;
-  }
-
-  decisionCache.record(classified.domain, classified.section, decision);
-  await persistCache();
-  const enforcement = resolveEnforcement(decision);
-  if (!enforcement.block) {
-    // The daemon push and the block page can recheck the same tab together.
-    if (restoringTabs.has(tabId)) return false;
-    restoringTabs.add(tabId);
-    try {
-      const tab = await getTab(tabId);
-      if (tab?.url !== blockedUrl || tab.pendingUrl) return false;
-      await api.tabs.update(tabId, { url: originalUrl });
-      return true;
-    } catch {
-      // The tab can close between the lookup and the update.
-      return false;
-    } finally {
-      restoringTabs.delete(tabId);
-    }
-  }
-  // Update block page details if end time or reason changed.
-  await enforceDecisionOnTab(
-    tabId,
-    originalUrl,
-    decision.activity.service ?? classified.service,
-    decision,
-    blockedUrl
-  );
-  return false;
 }
 
 async function getModeResponse(): Promise<KilljoyModeResponse> {
@@ -1231,113 +1119,89 @@ async function buildPopupState(): Promise<PopupStateResponse> {
 
 // --- Browser event listeners ---
 
-api.tabs.onActivated.addListener((info) => {
-  void getTab(info.tabId).then((tab) => {
-    if (tab && attending()) {
-      observeTab(tab);
-    }
-  });
+function tabChanged(tabId: number): void {
+  void observeCurrentActiveTab({ immediate: true });
+  void checks.request(tabId);
+}
+
+api.tabs.onActivated.addListener(({ tabId }) => tabChanged(tabId));
+api.tabs.onReplaced?.addListener((added, removed) => {
+  forgetTab(removed);
+  tabChanged(added);
 });
 
-api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  const candidateUrl = changeInfo.url ?? tab.url;
-  if (candidateUrl) {
-    void maybeCompleteAccountReturnTab(tabId, candidateUrl);
+api.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url) {
+    void maybeCompleteAccountReturnTab(tabId, change.url);
+    const prev = tabActions.get(tabId);
+    if (prev && prev.domain !== classifyUrl(change.url).domain) clearFriction(tabId);
+    tabActions.delete(tabId);
   }
-  if (!tab.active || !attending()) return;
-  if (
-    changeInfo.url ||
-    changeInfo.status === "complete" ||
-    changeInfo.title ||
-    changeInfo.audible !== undefined
-  ) {
-    if (changeInfo.url) {
-      // Clear per-visit friction passes on full URL change to another domain.
-      const prev = tabActions.get(tabId);
-      const next = classifyUrl(changeInfo.url);
-      if (prev && prev.domain !== next.domain) {
-        for (const key of passedFriction.keys()) {
-          if (key.startsWith(`${tabId}:`)) {
-            passedFriction.delete(key);
-          }
-        }
-      }
-    }
-    observeTab(tab);
+  if (!tab.active) return;
+  if (change.url || change.status === "complete" || change.status === "loading") {
+    tabChanged(tabId);
+  } else if (change.audible !== undefined) {
+    void observeCurrentActiveTab();
   }
 });
 
-api.tabs.onRemoved.addListener((tabId) => {
+function clearFriction(tabId: number): void {
+  for (const key of passedFriction.keys()) {
+    if (key.startsWith(`${tabId}:`)) passedFriction.delete(key);
+  }
+}
+
+function forgetTab(tabId: number): void {
+  checks.forget(tabId);
   tabActions.delete(tabId);
   tabVideos.forgetTab(tabId);
-  for (const key of passedFriction.keys()) {
-    if (key.startsWith(`${tabId}:`)) {
-      passedFriction.delete(key);
-    }
-  }
-});
+  clearFriction(tabId);
+  if (activeTabId === tabId) void observeCurrentActiveTab();
+}
+api.tabs.onRemoved.addListener(forgetTab);
 
-api.webNavigation?.onHistoryStateUpdated.addListener((details) => {
-  if (details.frameId !== 0) return;
-  void getTab(details.tabId).then((tab) => {
-    if (tab?.active && attending()) {
-      observeTab({ ...tab, url: details.url });
-    }
-  });
-});
+function navigation({ tabId, frameId }: { tabId: number; frameId: number }): void {
+  if (frameId === 0 && tabId >= 0) tabChanged(tabId);
+}
 
+api.webNavigation?.onHistoryStateUpdated.addListener(navigation);
+api.webNavigation?.onReferenceFragmentUpdated?.addListener(navigation);
+api.webNavigation?.onErrorOccurred?.addListener(navigation);
 api.webNavigation?.onCommitted.addListener((details) => {
-  // A frame that navigated plays nothing until it says otherwise.
-  tabVideos.forgetFrame(details.tabId, details.frameId);
-  if (details.frameId !== 0) return;
-  void getTab(details.tabId).then((tab) => {
-    if (tab?.active && attending()) {
-      observeTab({ ...tab, url: details.url });
-    }
-  });
+  if (details.frameId === 0) {
+    tabVideos.forgetTab(details.tabId);
+    tabActions.delete(details.tabId);
+  } else {
+    tabVideos.forgetFrame(details.tabId, details.frameId);
+  }
+  navigation(details);
 });
 
 api.windows?.onFocusChanged.addListener((windowId) => {
-  const noneId = api.windows.WINDOW_ID_NONE ?? -1;
-  if (windowId === noneId) {
-    windowFocused = false;
-    activeTabUrl = null;
-    debouncer.update(NOTHING);
+  if (windowId === api.windows.WINDOW_ID_NONE) {
+    ++foregroundGeneration;
+    activeTabId = null;
+    debouncer.update(NOTHING, { immediate: true });
   } else {
-    windowFocused = true;
-    void observeCurrentActiveTab();
+    void reconcile();
   }
 });
 
 api.idle?.onStateChanged.addListener((newState) => {
   idleState = newState;
-  if (extensionMode === "device") {
-    void deviceRuntime.observeIdleState(newState);
-  }
-  if (newState === "locked") {
-    activeTabUrl = null;
-    debouncer.update(NOTHING, { immediate: true });
-  } else {
-    void observeCurrentActiveTab({ immediate: true });
-  }
+  if (extensionMode === "device") void deviceRuntime.observeIdleState(newState);
+  void reconcile();
 });
 
 api.alarms?.onAlarm.addListener((alarm) => {
   if (alarm.name === HEARTBEAT_ALARM && extensionMode === "service") {
     void sendHeartbeat();
-    void recheckBlockedTabs();
+    void reconcile(true);
   } else if (alarm.name === RECONNECT_ALARM && extensionMode === "service" && !port) {
     connectNativeHost();
+    void sendHeartbeat();
   } else if (alarm.name === DEVICE_TICK_ALARM && extensionMode === "device") {
-    void deviceRuntime
-      .tick()
-      .then(() => {
-        void recheckBlockedTabs();
-        void observeCurrentActiveTab({ immediate: true, force: true });
-      })
-      .catch(() => {
-        // Ignore transient tick errors.
-      });
+    void deviceRuntime.tick().catch(() => {}).then(() => reconcile(true));
   } else if (
     alarm.name === SERVICE_PROBE_ALARM &&
     (extensionMode === "device" || extensionMode === "none")
@@ -1442,7 +1306,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
             flushDeferredWatchMessages();
           }
           if (shouldRecheck) {
-            scheduleDeviceRecheck();
+            scheduleReconciliation();
           }
         })
         .catch((err) => {
@@ -1485,8 +1349,8 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     case "recheck_blocked_tab": {
       const tabId = sender.tab?.id;
       const tabUrl = sender.tab?.url;
-      if (tabId !== undefined && tabUrl) {
-        void recheckSingleBlockedTab(tabId, tabUrl, Boolean(sender.tab?.incognito)).then(
+      if (tabId !== undefined && tabUrl?.startsWith(`${blockedPageBase}?`)) {
+        void modeReady.then(() => checks.request(tabId, false)).then(
           (lifted) => sendResponse({ lifted })
         );
         return true;
@@ -1500,14 +1364,8 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       const url = typeof msg.url === "string" ? msg.url : sender.tab?.url ?? null;
       if (tabId !== undefined) {
         const existing = tabActions.get(tabId);
-        if (existing && (!url || existing.url === url)) {
-          sendResponse({ payload: existing });
-        } else {
-          sendResponse({ payload: null });
-          if (sender.tab?.active && attending()) {
-            observeTab({ ...sender.tab, url: url ?? sender.tab.url }, { immediate: true });
-          }
-        }
+        sendResponse({ payload: existing?.url === url ? existing : null });
+        if (sender.tab?.active) tabChanged(tabId);
         return false;
       }
       sendResponse({ payload: null });
@@ -1524,20 +1382,13 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       // Frames removed from the page without a last report are dropped.
       void pruneFrames(tabId).then(() => {
         if (tabVideos.watching(tabId) === before) return;
-        if (sender.tab?.active && attending()) {
-          void getTab(tabId).then((tab) => {
-            if (tab?.active && attending()) observeTab(tab);
-          });
-        }
+        if (sender.tab?.active) void observeCurrentActiveTab();
       });
       return false;
     }
 
     case "spa_url_changed": {
-      const url = typeof msg.url === "string" ? msg.url : null;
-      if (sender.tab?.active && url && attending()) {
-        observeTab({ ...sender.tab, url });
-      }
+      if (sender.tab?.active && sender.tab.id !== undefined) tabChanged(sender.tab.id);
       return false;
     }
 

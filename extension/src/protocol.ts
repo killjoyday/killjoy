@@ -57,6 +57,13 @@ export interface PopupRule {
 export type HostRequest =
   | {
       id: number;
+      type: "decide";
+      domain: string | null;
+      section: string | null;
+      at: number;
+    }
+  | {
+      id: number;
       type: "observation";
       domain: string | null;
       section: string | null;
@@ -110,6 +117,7 @@ export type HostResponse =
   | {
       id?: number;
       type: "heartbeat_ack";
+      can_decide?: boolean;
       browser: string;
       now: number;
     }

@@ -21,11 +21,18 @@ const allowed: BrowserDecision = {
 };
 
 describe("blocked tab rechecks in service mode", () => {
-  let tab: Pick<chrome.tabs.Tab, "url" | "pendingUrl">;
+  let tab: Partial<chrome.tabs.Tab>;
+  let foreground: Partial<chrome.tabs.Tab> | undefined;
+  const observed: (string | null)[] = [];
+  const updated = vi.fn();
+  const alarm = vi.fn();
+  const removed = vi.fn();
+  const store = vi.fn(async () => {});
   const update = vi.fn(async () => {});
   const messages = vi.fn<(listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0]) => void>();
   const listeners = new Set<(message: HostResponse) => void>();
-  const observations: number[] = [];
+  const decisions: number[] = [];
+  const readOnly = vi.fn();
   const emit = (message: HostResponse) => {
     for (const listen of [...listeners]) listen(message);
   };
@@ -43,7 +50,13 @@ describe("blocked tab rechecks in service mode", () => {
     update.mockClear();
     messages.mockClear();
     listeners.clear();
-    observations.length = 0;
+    decisions.length = observed.length = 0;
+    updated.mockClear();
+    alarm.mockClear();
+    removed.mockClear();
+    readOnly.mockClear();
+    store.mockClear();
+    foreground = undefined;
     tab = { url: blockedUrl };
     const event = { addListener: vi.fn() };
     vi.stubGlobal("chrome", {
@@ -59,30 +72,43 @@ describe("blocked tab rechecks in service mode", () => {
           onDisconnect: { ...event, removeListener: vi.fn() },
           postMessage: (request: HostRequest) => {
             if (request.type === "heartbeat") {
-              queueMicrotask(() => emit({ type: "heartbeat_ack", id: request.id, browser: "chrome", now: Date.now() }));
+              queueMicrotask(() => emit({ type: "heartbeat_ack", id: request.id, browser: "chrome", now: Date.now(), can_decide: true }));
             } else if (request.type === "observation") {
-              if (request.section === "shorts") {
-                observations.push(request.id);
-              } else {
-                queueMicrotask(() => reply(request.id));
-              }
+              observed.push(request.domain);
+              queueMicrotask(() => reply(request.id));
+            } else if (request.type === "decide") {
+              readOnly(request);
+              if (request.section === "shorts") decisions.push(request.id);
+              else queueMicrotask(() => reply(request.id));
             }
           },
         }),
       },
-      storage: { local: { get: async () => ({}), set: async () => {} } },
+      storage: { local: { get: async () => ({}), set: store } },
+      windows: {
+        onFocusChanged: event,
+        getLastFocused: async () => ({ id: 1, focused: true }),
+      },
+      alarms: { create: vi.fn(), clear: vi.fn(), onAlarm: { addListener: alarm } },
       tabs: {
+        query: async ({ windowId }: chrome.tabs.QueryInfo) => windowId === 1
+          ? (foreground ? [foreground] : []) : (tab.active ? [tab] : []),
         onActivated: event,
-        onUpdated: event,
-        onRemoved: event,
-        get: async () => ({ ...tab }),
+        onUpdated: { addListener: updated },
+        onRemoved: { addListener: removed },
+        get: async (id: number) => ({ ...(id === 7 ? tab : foreground) }),
         update,
       },
     });
     await import("../src/background");
+    await vi.waitFor(() => expect(observed).toContain(null));
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    expect(observed).not.toContain("youtube.com");
+    removed.mock.calls[0]![0](7);
+    vi.unstubAllGlobals();
+  });
 
   it.each([
     { url: watchUrl },
@@ -90,9 +116,9 @@ describe("blocked tab rechecks in service mode", () => {
     { url: blockedUrl.replace(encodeURIComponent(shortsUrl), encodeURIComponent(watchUrl)) },
   ])("leaves newer navigation alone when the old decision returns (%j)", async (navigatedTab) => {
     const pending = recheck();
-    await vi.waitFor(() => expect(observations).toHaveLength(1));
+    await vi.waitFor(() => expect(decisions).toHaveLength(1));
     tab = navigatedTab;
-    reply(observations[0]!);
+    reply(decisions[0]!);
 
     const result = await pending;
     expect(update).not.toHaveBeenCalled();
@@ -101,9 +127,9 @@ describe("blocked tab rechecks in service mode", () => {
 
   it("does not replace a different block page with details from an old decision", async () => {
     const pending = recheck();
-    await vi.waitFor(() => expect(observations).toHaveLength(1));
+    await vi.waitFor(() => expect(decisions).toHaveLength(1));
     tab = { url: blockedUrl.replace(encodeURIComponent(shortsUrl), encodeURIComponent(watchUrl)) };
-    reply(observations[0]!, {
+    reply(decisions[0]!, {
       ...allowed,
       allowed: false,
       restrictions: [{ rule: "shorts", action: [{ do: "block" }] }],
@@ -116,11 +142,53 @@ describe("blocked tab rechecks in service mode", () => {
   it("restores the original page once when concurrent rechecks lift the same block", async () => {
     const first = recheck();
     const second = recheck();
-    await vi.waitFor(() => expect(observations).toHaveLength(2));
-    for (const id of observations) reply(id);
+    await vi.waitFor(() => expect(decisions).toHaveLength(1));
+    for (const id of decisions) reply(id);
 
     const results = await Promise.all([first, second]);
     expect(update).toHaveBeenCalledExactlyOnceWith(7, { url: shortsUrl });
     expect(results).toEqual([{ lifted: true }, { lifted: false }]);
+  });
+
+  const denied: BrowserDecision = {
+    ...allowed, allowed: false, restrictions: [{ rule: "shorts", action: [{ do: "block" }] }],
+  };
+
+  it("rechecks a changed URL even if no event arrived and the activity is identical", async () => {
+    tab = { id: 7, active: true, windowId: 2, url: shortsUrl };
+    updated.mock.calls[0]![0](7, { url: tab.url }, tab);
+    await vi.waitFor(() => expect(decisions).toHaveLength(1));
+    tab.url = shortsUrl + "#second";
+    reply(decisions[0]!);
+    await vi.waitFor(() => expect(decisions).toHaveLength(2));
+    reply(decisions[1]!, denied);
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(update).toHaveBeenCalledWith(7, { url: expect.stringContaining(encodeURIComponent(tab.url)) });
+  });
+
+  it("checks an unfocused window on heartbeat without counting it or persisting private sites", async () => {
+    foreground = { id: 8, windowId: 1, active: true, url: "https://example.com/" };
+    tab = { id: 7, windowId: 2, active: true, url: shortsUrl, incognito: true };
+    alarm.mock.calls[0]![0]({ name: "killjoy-heartbeat" });
+    await vi.waitFor(() => expect(decisions).toHaveLength(1));
+    reply(decisions[0]!, denied);
+    await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
+    expect(observed).toContain("example.com");
+    expect(JSON.stringify(store.mock.calls)).not.toContain("youtube.com");
+  });
+
+  it("never checks the desktop settings page as a site", async () => {
+    tab = foreground = { id: 7, windowId: 1, active: true, url: "http://127.0.0.1:4567/#/account" };
+    updated.mock.calls[0]![0](7, { url: tab.url }, tab);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(observed).toEqual([null]);
+    expect(readOnly).not.toHaveBeenCalled();
+  });
+
+  it("leaves a saved address protected when the host lacks read-only checks", async () => {
+    emit({ type: "heartbeat_ack", browser: "chrome", id: 1000, now: Date.now() });
+    await expect(recheck()).resolves.toEqual({ lifted: false });
+    expect(decisions).toHaveLength(0);
+    expect(update).not.toHaveBeenCalled();
   });
 });

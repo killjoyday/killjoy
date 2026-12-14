@@ -17,6 +17,7 @@ export interface KilljoyModeResponse {
 
 export interface PersistedModeState {
   standalone: boolean;
+  desktop?: boolean;
   replaced_device?: ReplacedDeviceNotice;
 }
 
@@ -76,7 +77,11 @@ export function parsePersistedModeState(raw: unknown): PersistedModeState {
       };
     }
   }
-  return replaced ? { standalone, replaced_device: replaced } : { standalone };
+  return {
+    standalone,
+    ...(obj.desktop === true ? { desktop: true } : {}),
+    ...(replaced ? { replaced_device: replaced } : {}),
+  };
 }
 
 export function buildReplacedDeviceNotice(

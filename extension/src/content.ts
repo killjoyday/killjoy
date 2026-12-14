@@ -272,7 +272,14 @@ function showInformBanner(items: { rule: string; name: string; reason: string }[
   shadow.append(style, banner);
 }
 
+let applied: string | undefined;
 function applyActions(payload: PageActionPayload): void {
+  // A late message can land in a replacement document. Reconciliation
+  // shouldn't restart a running wait or erase a half-typed intention.
+  if (payload.url !== location.href) return;
+  const signature = JSON.stringify(payload);
+  if (signature === applied) return;
+  applied = signature;
   ensureStyleElement(payload.hideCss);
 
   if (payload.wait) {
