@@ -230,7 +230,8 @@ class SocketRequests {
       pending.finish();
       return;
     }
-    const headers = typeof retry_after === "string" && /^\d+$/.test(retry_after) ? { "retry-after": retry_after } : {};
+    const headers = new Headers();
+    if (typeof retry_after === "string" && /^\d+$/.test(retry_after)) headers.set("retry-after", retry_after);
     pending.finish(new Response(body, { status, headers }));
   }
 
