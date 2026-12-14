@@ -10,8 +10,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -94,23 +94,14 @@ jobs:
               - '.github/workflows/ci.yml'
             accounts:
               - 'accounts/**'
-              - 'sdk/ts/src/**'
+              - 'sdk/ts/**'
               - 'testdata/vectors/**'
               - '.github/workflows/ci.yml'
             connector:
               - 'connector/**'
               - 'sdk/ts/**'
               - 'relay/**'
-              - 'crates/killjoy-web/**'
-              - 'crates/killjoy-view/**'
-              - 'crates/killjoy-engine/**'
-              - 'crates/killjoy-model/**'
-              - 'crates/killjoy-catalog/**'
-              - 'crates/killjoy-crypto/**'
-              - 'crates/killjoy-api/**'
-              - 'crates/killjoy-node/**'
-              - 'crates/killjoy-cli/**'
-              - 'crates/killjoyd/**'
+              - 'crates/**'
               - 'testdata/mcp-tools.json'
               - 'scripts/web-build-core.sh'
               - 'Cargo.toml'
@@ -119,7 +110,7 @@ jobs:
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
-              - 'sdk/ts/src/**'
+              - 'sdk/ts/**'
               - '.github/workflows/ci.yml'
             web_app:
               - 'web/**'
@@ -133,17 +124,9 @@ jobs:
               - '.github/workflows/ci.yml'
             extension:
               - 'extension/**'
-              - 'crates/killjoy-extension/**'
-              - 'crates/killjoy-node/**'
-              - 'crates/killjoy-store/**'
-              - 'crates/killjoy-sync/**'
-              - 'crates/killjoy-api/**'
-              - 'crates/killjoy-platform/**'
-              - 'crates/killjoy-view/**'
-              - 'crates/killjoy-engine/**'
-              - 'crates/killjoy-model/**'
-              - 'crates/killjoy-crypto/**'
-              - 'crates/killjoy-catalog/**'
+              - 'crates/**'
+              - 'web/src/**'
+              - 'sdk/ts/**'
               - 'scripts/extension-build-core.sh'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -155,7 +138,10 @@ jobs:
               - '.github/workflows/ci.yml'
             android:
               - 'android/**'
-              - 'crates/killjoy-ffi/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - 'scripts/android-build-*.sh'
               - '.github/workflows/ci.yml'
             icons:
@@ -163,7 +149,7 @@ jobs:
               - 'design/icons/**'
               - 'android/app/src/main/res/drawable/**'
               - 'web/app/public/**'
-              - 'site/public/**'
+              - 'site/**'
               - 'web/index.html'
               - 'web/src/mark.gen.tsx'
               - 'extension/src/ui/**'
@@ -602,6 +588,17 @@ jobs:
         shell: bash
         run: pnpm --dir web run e2e:app --browser=webkit
 
+      - name: Package dashboard with the production relay
+        run: |
+          bash scripts/web-build-app.sh
+          grep -Fx "commit: $GITHUB_SHA" web/build-app/build.txt
+          tar -C web/build-app -cf dashboard.tar .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dashboard
+          path: dashboard.tar
+          if-no-files-found: error
+
   extension:
     name: Browser extension
     needs: changes
@@ -646,6 +643,7 @@ jobs:
           echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
           "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
 
+      - run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build extension WebAssembly core
         shell: bash
         run: bash scripts/extension-build-core.sh
@@ -679,6 +677,13 @@ jobs:
       - name: Lint Firefox bundle
         working-directory: extension
         run: pnpm run --if-present lint:firefox
+
+      - run: pnpm --dir extension run package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: extension
+          path: extension/dist/*.zip
+          if-no-files-found: error
 
   sdk-ts:
     name: TypeScript SDK
@@ -766,10 +771,22 @@ jobs:
           echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk_root/ndk/30.0.16248370" >> "$GITHUB_ENV"
 
-      - name: Build Rust core for Android
-        shell: bash
-        run: bash scripts/android-build-core.sh
-
       - name: Assemble debug APKs and run unit tests
         working-directory: android
         run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
+
+  gate:
+    name: Killjoy CI
+    needs: [changes, rust, windows, deny, relay, accounts, connector, icons, web, web-app, extension, sdk-ts, android]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/ci
+      - run: python3 scripts/ci/gate.py
+        env:
+          JOBS: ${{ toJSON(needs) }}

@@ -143,6 +143,11 @@ async function main() {
 
   const targets = [
     {
+      label: "Chromium (unpacked)",
+      dir: await buildTarget("chromium", { store: false, outDirName: "chromium" }),
+      zip: path.join(distRoot, `killjoy-chromium-${pkg.version}-unpacked.zip`),
+    },
+    {
       label: "Chromium (store)",
       dir: chromiumDir,
       zip: path.join(distRoot, `killjoy-chromium-${pkg.version}.zip`),
