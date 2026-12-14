@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 targets = {
     "site": ("site", "killjoy.day/build.txt"),
@@ -51,6 +53,23 @@ def prepare_site(sha):
     Path("site/public/build.txt").write_text(f"commit: {sha}\nindex: {hashlib.sha256(index.read_bytes()).hexdigest()}\n")
 
 
+def publish_assets(worker, config, sha):
+    """Promote the uploaded version without asking Wrangler to rebind custom domains."""
+    wrangler = ["pnpm", "--dir", "relay", "exec", "wrangler", "versions"]
+    options = ["--config", "../" + config, "--message", sha]
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        output = Path(directory, "wrangler.jsonl")
+        subprocess.run([*wrangler, "upload", *options], check=True,
+                       env={**os.environ, "WRANGLER_OUTPUT_FILE_PATH": str(output)})
+        records = map(json.loads, output.read_text().splitlines())
+        upload, = [r for r in records if r["type"] == "version-upload"]
+        if upload["worker_name"] != "killjoy-" + worker or not upload["version_id"]:
+            raise ValueError("Wrangler did not upload the expected Worker")
+        version = str(UUID(upload["version_id"]))
+    subprocess.run([*wrangler, "deploy", version + "@100%", "--yes", *options], check=True)
+    return version
+
+
 def deploy(target, sha):
     worker, host = targets[target]
     config = "web/wrangler.app.jsonc" if target == "dashboard" else target + "/wrangler.jsonc"
@@ -66,12 +85,16 @@ def deploy(target, sha):
             raise ValueError("Expected a Worker version UUID")
         args = ["rollback", rollback, "--yes"] if rollback else ["deploy", "--message", sha]
         cwd = "relay" if target in ("site", "dashboard") else target
-        subprocess.run(["pnpm", "--dir", cwd, "exec", "wrangler", *args, "--config", "../" + config], check=True)
+        expected = rollback
+        if not rollback and target in ("site", "dashboard"):
+            expected = publish_assets(worker, config, sha)
+        else:
+            subprocess.run(["pnpm", "--dir", cwd, "exec", "wrangler", *args, "--config", "../" + config], check=True)
         for attempt in range(12):
             try:
                 info["current"] = active(worker)
                 current = info["current"]["version"]
-                if current == info["previous"]["version"] or (rollback and current != rollback):
+                if current == info["previous"]["version"] or (expected and current != expected):
                     raise ValueError("Worker version did not change as expected")
                 body = probe_url(f"https://{host}?probe={time.time_ns()}")
                 if target in ("site", "dashboard"):
