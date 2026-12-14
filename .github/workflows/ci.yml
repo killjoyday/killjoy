@@ -41,6 +41,7 @@ jobs:
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
       icons: ${{ steps.filter.outputs.icons }}
+      site: ${{ steps.filter.outputs.site }}
       has_connector: ${{ steps.present.outputs.connector }}
       has_web: ${{ steps.present.outputs.web }}
       has_web_app: ${{ steps.present.outputs.web_app }}
@@ -144,6 +145,8 @@ jobs:
               - 'rust-toolchain.toml'
               - 'scripts/android-build-*.sh'
               - '.github/workflows/ci.yml'
+            site:
+              - 'site/**'
             icons:
               - 'scripts/icons.mjs'
               - 'design/icons/**'
@@ -428,6 +431,12 @@ jobs:
         shell: bash
         run: pnpm --dir connector run test:e2e
 
+      - run: tar -cf connector.tar web/src/core/generated
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: connector
+          path: connector.tar
+
   icons:
     name: Icons
     needs: changes
@@ -447,6 +456,14 @@ jobs:
       # Compares the text files only: a PNG depends on the librsvg that drew it.
       - name: Icon files match the drawing
         run: node scripts/icons.mjs --check
+
+      - if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.site == 'true'
+        run: tar -cf site.tar site/public
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: site
+          path: site.tar
+          if-no-files-found: ignore
 
   web:
     name: Web dashboard

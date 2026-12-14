@@ -1,0 +1,128 @@
+name: Deploy
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [dashboard, site, connector, accounts, relay]
+        required: true
+      rollback:
+        description: Restore a previous Worker version UUID instead of deploying
+        type: string
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_sha == github.sha && vars.AUTO_DEPLOY == 'true'))
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          ROLLBACK: ${{ inputs.rollback }}
+          FULL: ${{ github.event_name != 'workflow_run' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ROLLBACK" ]]; then
+            run=$(bash scripts/ci/verified-run.sh)
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$TARGET" ]]; then
+            targets=$(jq -cn --arg target "$TARGET" '[$target]')
+          else
+            targets=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" |
+              jq -c '[.artifacts[].name | select(. == "dashboard" or . == "site")] | unique')
+          fi
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+  deploy:
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    environment: ${{ matrix.target }}-production
+    concurrency: deploy-${{ matrix.target }}
+    runs-on: ubuntu-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      ROLLBACK: ${{ inputs.rollback }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d
+        with:
+          version: 11
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Prepare deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            dashboard|site) pnpm --dir relay install --frozen-lockfile ;;
+            accounts|connector) pnpm --dir sdk/ts install --frozen-lockfile
+              pnpm --dir "$TARGET" install --frozen-lockfile ;;
+            relay) pnpm --dir relay install --frozen-lockfile ;;
+            *) exit 1 ;;
+          esac
+          [[ -z "$ROLLBACK" ]] || exit 0
+          case "$TARGET" in
+            dashboard)
+              gh run download "$RUN" -n dashboard
+              mkdir -p web/build-app
+              tar -xf dashboard.tar -C web/build-app
+              cd web/build-app
+              grep -Fx "commit: $GITHUB_SHA" build.txt
+              grep -Fx 'relays: https://relay.killjoy.day' build.txt
+              tail -n +8 build.txt | sha256sum -c - ;;
+            site)
+              gh run download "$RUN" -n site
+              tar -xf site.tar
+              python3 -c 'from scripts.ci.deploy import prepare_site; import os; prepare_site(os.environ["GITHUB_SHA"])' ;;
+            connector)
+              gh run download "$RUN" -n connector
+              tar -xf connector.tar
+              pnpm --dir connector sync:core ;;
+          esac
+      - name: Check main again after approval
+        if: ${{ !inputs.rollback }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/verified-run.sh
+      - name: Deploy and verify the live Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: python3 scripts/ci/deploy.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: deployment-${{ matrix.target }}
+          path: ${{ matrix.target }}.json
