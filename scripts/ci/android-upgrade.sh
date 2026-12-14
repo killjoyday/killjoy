@@ -25,18 +25,28 @@ git archive FETCH_HEAD | tar -x -C previous
 ln -s "$PWD/target" previous/target
 # Both APKs need the same disposable debug certificate. Never sign in CI.
 (cd previous && bash scripts/android-build-app.sh :app:assembleFullDebug -Pkilljoy.abis=x86_64)
-bash scripts/android-build-app.sh :app:assembleFullDebugAndroidTest :miniviewer:assembleDebug
+bash scripts/android-build-app.sh :app:assembleFullDebugAndroidTest :miniviewer:assembleDebug :miniviewer:assembleDebugAndroidTest
 timeout 180 adb wait-for-device
 timeout 180 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
 apk=android/app/build/outputs/apk/full/debug/app-full-debug.apk
 adb install "previous/$apk"
 adb install android/miniviewer/build/outputs/apk/debug/miniviewer-debug.apk
 adb install -t android/app/build/outputs/apk/androidTest/full/debug/*.apk
+adb install -t android/miniviewer/build/outputs/apk/androidTest/debug/*.apk
+run_test() {
+  local phase=$1 package=$2 test_class=$3
+  echo "Testing $phase"
+  timeout 90 adb shell am instrument -w -e phase "$phase" -e class "$test_class" \
+    "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee "$phase.log"
+  grep -Fq 'OK (1 test)' "$phase.log"
+}
+viewer_test() {
+  run_test "$1" day.killjoy.miniviewer day.killjoy.miniviewer.BlockScreenTest
+}
+viewer_test control
+run_test write-rule day.killjoy day.killjoy.app.EnforcementUpgradeTest
 adb shell settings put secure enabled_accessibility_services day.killjoy/day.killjoy.app.platform.KilljoyAccessibilityService
 adb shell settings put secure accessibility_enabled 1
-for phase in seed upgrade; do
-  if [[ $phase == upgrade ]]; then adb install -r "$apk"; fi
-  timeout 90 adb shell am instrument -w -e phase "$phase" -e class day.killjoy.app.EnforcementUpgradeTest \
-    day.killjoy.test/androidx.test.runner.AndroidJUnitRunner | tee "$phase.log"
-  grep -Fq 'OK (1 test)' "$phase.log"
-done
+viewer_test seed
+adb install -r "$apk"
+viewer_test upgrade

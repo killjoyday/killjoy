@@ -154,6 +154,7 @@ jobs:
             upgrade:
               - 'scripts/ci/android-upgrade.sh'
               - 'android/app/src/androidTest/**'
+              - 'android/miniviewer/**'
             android:
               - 'android/**'
               - 'crates/**'
