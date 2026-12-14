@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { b64, base32, fromB64, fromUtf8, randomBytes, sha256, utf8 } from "../../../sdk/ts/src/encoding.ts";
 import { hpkeOpen, hpkeSeal } from "../../../sdk/ts/src/hpke.ts";
@@ -51,22 +51,27 @@ function makeBundle() {
   };
 }
 
-async function signInWithEmailInBrowser(page: import("@playwright/test").Page, baseURL: string, email: string) {
-  await page.goto("/");
-  await page.fill("#signin-email", email);
-  await page.click('#email-start-form button[type="submit"]');
-  await expect(page.locator("#email-status")).toContainText("10 minutes");
-
-  const outboxRes = await page.request.get(`${baseURL}/__dev/outbox`);
-  const { messages } = (await outboxRes.json()) as {
+async function emailCode(page: Page, email: string) {
+  const outbox = await page.request.get("/__dev/outbox");
+  const { messages } = (await outbox.json()) as {
     messages: Array<{ to_email: string; text_body: string }>;
   };
   const msg = messages.find((m) => m.to_email === email.toLowerCase());
   expect(msg).toBeTruthy();
-  const code = msg!.text_body.match(/\b(\d{6})\b/)![1]!;
+  return msg!.text_body.match(/\b(\d{6})\b/)![1]!;
+}
 
-  await page.fill("#verify-code", code);
-  await page.click('#email-verify-form button[type="submit"]');
+async function enterEmail(page: Page, email: string) {
+  await page.fill("#signin-email", email);
+  await page.click('#email-start-form button[type="submit"]');
+  await expect(page.locator("#verify-code")).toBeFocused();
+  await expect(page.locator("#email-status")).toContainText("10 minutes");
+  await page.fill("#verify-code", await emailCode(page, email));
+}
+
+async function signInWithEmailInBrowser(page: Page, email: string) {
+  await page.goto("/");
+  await enterEmail(page, email);
   await page.waitForURL("**/account");
 }
 
@@ -91,7 +96,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     });
 
     // 1. Sign in with email and register a PRF-capable passkey
-    await signInWithEmailInBrowser(page, baseURL!, "prf-user@example.com");
+    await signInWithEmailInBrowser(page, "prf-user@example.com");
     await page.click("#add-passkey-btn");
     await expect(page.locator(".tag.accent", { hasText: /^Can lock account$/ })).toBeVisible({ timeout: 10_000 });
 
@@ -195,7 +200,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     // 5. Switch from Passkey lock -> ordinary -> back to Passkey lock on /account
     await page.goto("/account");
     await page.click("#switch-to-service-btn");
-    await expect(page.locator("text=Killjoy keeps a copy of your account")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("text=Killjoy stores a copy of your keys")).toBeVisible({ timeout: 10_000 });
     await page.click("#switch-to-passkey-btn");
     await expect(page.locator("text=Locked with a passkey")).toBeVisible({ timeout: 10_000 });
 
@@ -230,7 +235,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
       },
     });
     expect(create1.status()).toBe(201);
-    await signInWithEmailInBrowser(page, baseURL!, "samedevice-browser@example.com");
+    await signInWithEmailInBrowser(page, "samedevice-browser@example.com");
 
     await page.goto(`/link/${id1}`);
     await page.waitForURL("http://127.0.0.1:18799/return**", { timeout: 10_000 });
@@ -315,7 +320,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
       },
     });
 
-    await signInWithEmailInBrowser(page, baseURL!, "noprf-user@example.com");
+    await signInWithEmailInBrowser(page, "noprf-user@example.com");
     await page.click("#add-passkey-btn");
     await expect(page.locator("#passkey-note")).toContainText("cannot lock your account", {
       timeout: 10_000,
@@ -325,4 +330,79 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
 
     await context.close();
   });
+});
+
+test("email verification keeps the chosen address, retries inline and remembers only the method", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.clock.install();
+  await page.goto("/");
+  const email = "retry@example.com";
+  await page.fill("#signin-email", email);
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await expect(page.locator("#verify-code")).toBeFocused();
+  await expect(page.locator("#signin-methods")).toBeHidden();
+  await expect(page.locator("#resend-code")).toBeDisabled();
+  await expect(page.locator("#sent-address")).toHaveText(email);
+  await page.clock.fastForward(31_000);
+  await expect(page.locator("#resend-code")).toBeEnabled();
+  const resent = page.waitForResponse((response) => response.url().endsWith("/auth/email/start"));
+  await page.click("#resend-code");
+  expect((await resent).ok()).toBe(true);
+  await expect(page.locator("#verify-code")).toBeFocused();
+  await expect(page.locator("#resend-code")).toBeDisabled();
+  await page.click("#change-email");
+  await expect(page.locator("#signin-email")).toHaveValue(email);
+  await page.fill("#signin-email", "corrected@example.com");
+  await page.getByRole("button", { name: "Continue with email" }).click();
+  await expect(page.locator("#sent-address")).toHaveText("corrected@example.com");
+  const code = await emailCode(page, "corrected@example.com");
+  await page.fill("#verify-code", code === "000000" ? "111111" : "000000");
+  await expect(page.locator("#code-error")).toBeVisible();
+  await page.fill("#verify-code", code.slice(0, 3) + "-" + code.slice(3));
+  await page.waitForURL("**/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page.locator("#email-start-form")).toContainText("last used");
+  await expect(page.locator("#signin-email")).toHaveValue("");
+});
+
+test("switching accounts keeps the requested device and asks before starting empty", async ({ page }) => {
+  await signInWithEmailInBrowser(page, "before@example.com");
+  const id = base32(randomBytes(16));
+  const created = await page.request.post("/v1/links", {
+    data: { id, name: "My phone", key: EncKeyPair.generate().publicKeyB64, kind: "device", purpose: "join", return: "tab" },
+  });
+  expect(created.status()).toBe(201);
+  await page.goto(`/link/${id}`);
+  await page.getByRole("button", { name: "Switch accounts" }).click();
+  await expect(page.locator("#signin-methods")).toContainText("My phone");
+  await enterEmail(page, "after@example.com");
+  await page.waitForURL(`**/link/${id}`);
+  await expect(page.locator("#link-approve-btn")).toHaveText("Create account on My phone");
+  await expect(page.locator("main")).toContainText("after@example.com");
+  await expect(page.locator("#link-check-code")).toHaveCount(0);
+});
+
+test("web setup can resume after the first device connects and still requires approval", async ({ page, baseURL }) => {
+  const id = base32(randomBytes(16));
+  const created = await page.request.post("/v1/links", {
+    data: {
+      id, name: "This browser", key: EncKeyPair.generate().publicKeyB64,
+      kind: "app", purpose: "join", return: "https://app.killjoy.day/",
+    },
+  });
+  expect(created.status()).toBe(201);
+  await page.goto(`/link/${id}`);
+  await enterEmail(page, "dashboard-first@example.com");
+  await expect(page.getByRole("heading", { name: "Set up your first device" })).toBeVisible();
+  await page.click("#resume-setup");
+  await expect(page.locator("#setup-status")).toContainText("No device");
+  await expect(page.locator("#link-approve-btn")).toHaveCount(0);
+  const saved = await page.request.put("/api/bundle", {
+    headers: { origin: baseURL! }, data: { mode: "service", bundle: makeBundle() },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.click("#resume-setup");
+  await expect(page.locator("#link-approve-btn")).toHaveText("Add This browser");
+  await expect(page.locator("#link-check-code")).toHaveCount(0);
+  expect(new URL(page.url()).pathname).toBe(`/link/${id}`);
 });

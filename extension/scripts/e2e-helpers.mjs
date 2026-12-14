@@ -358,7 +358,6 @@ export async function authenticateEmailAccount(context, accountsUrl, email) {
     return match ? match[1] : null;
   }, `email verification code for ${email} in /__dev/outbox`);
   await authPage.fill("#verify-code", emailCode);
-  await authPage.click('#email-verify-form button[type="submit"]');
   await authPage.waitForURL("**/account", { timeout: 15_000 });
   return authPage;
 }
