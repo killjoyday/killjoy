@@ -178,7 +178,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          pattern: '!(release-manifest-*)'
+          pattern: '{deployment-*,release-android,release-extension,report-*}'
           merge-multiple: true
       - env:
           JOBS: ${{ toJSON(needs) }}
