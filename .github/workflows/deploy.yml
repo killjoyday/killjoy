@@ -43,10 +43,12 @@ jobs:
           TARGET: ${{ inputs.target }}
           ROLLBACK: ${{ inputs.rollback }}
           FULL: ${{ github.event_name != 'workflow_run' }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
           if [[ -z "$ROLLBACK" ]]; then
             run=$(bash scripts/ci/verified-run.sh)
+            run=${SOURCE_RUN:-$run}
             echo "run=$run" >> "$GITHUB_OUTPUT"
           fi
           if [[ -n "$TARGET" ]]; then
@@ -126,3 +128,4 @@ jobs:
         with:
           name: deployment-${{ matrix.target }}
           path: ${{ matrix.target }}.json
+          overwrite: true

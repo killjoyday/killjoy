@@ -17,11 +17,17 @@ targets = {
 }
 
 
+def probe_url(url):
+    request = Request(url, headers={"User-Agent": "Killjoy-CI/1.0 (+https://github.com/killjoyday/killjoy)"})
+    with urlopen(request, timeout=15) as response:
+        return response.read()
+
+
 def active(worker):
     account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
     token = os.environ["CLOUDFLARE_API_TOKEN"]
     req = Request(f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/scripts/killjoy-{worker}/deployments",
-                  headers={"Authorization": "Bearer " + token})
+                  headers={"Authorization": "Bearer " + token, "User-Agent": "Killjoy-CI/1.0"})
     with urlopen(req, timeout=30) as response:
         deployment = max(json.load(response)["result"]["deployments"], key=lambda x: x["created_on"])
     version, = deployment["versions"]
@@ -67,15 +73,13 @@ def deploy(target, sha):
                 current = info["current"]["version"]
                 if current == info["previous"]["version"] or (rollback and current != rollback):
                     raise ValueError("Worker version did not change as expected")
-                with urlopen(f"https://{host}?probe={time.time_ns()}", timeout=15) as response:
-                    body = response.read()
+                body = probe_url(f"https://{host}?probe={time.time_ns()}")
                 if target in ("site", "dashboard"):
                     local = Path("site/public" if target == "site" else "web/build-app")
                     if not rollback and body != (local / "build.txt").read_bytes():
                         raise ValueError("Build manifest mismatch")
                     info["live"] = body.decode().splitlines()[0]
-                    with urlopen("https://" + host.split("/")[0] + "/", timeout=15) as response:
-                        html = response.read()
+                    html = probe_url("https://" + host.split("/")[0] + "/")
                     if not rollback and html != (local / "index.html").read_bytes():
                         raise ValueError("Live HTML differs from package")
                 elif not json.loads(body):

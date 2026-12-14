@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds and packages deterministic store zip archives for Chromium and Firefox:
 //   dist/killjoy-chromium-<version>.zip  (no manifest `key`)
+//   dist/killjoy-chromium-<version>-unpacked.zip  (pinned key)
 //   dist/killjoy-firefox-<version>.zip
 //
 // Entries are sorted lexicographically by POSIX path with fixed timestamps

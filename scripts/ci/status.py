@@ -2,10 +2,10 @@
 import json
 import os
 from pathlib import Path
+from urllib.error import HTTPError
 import re
-from urllib.request import urlopen
 
-from deploy import targets
+from deploy import targets, probe_url
 from release import gh
 
 
@@ -18,12 +18,20 @@ def latest(product):
 
 def probe(target, host):
     try:
-        with urlopen("https://" + host, timeout=15) as response:
-            body = response.read()
+        try:
+            body = probe_url("https://" + host)
+        except HTTPError as error:
+            if target != "site" or error.code != 404:
+                raise
+            body = b""
         if target in ("site", "dashboard"):
             match = re.match(rb"commit: ([a-f0-9]{40})\n", body)
             if match:
                 return match[1].decode()
+            if target == "site":
+                tags = re.findall(rb"releases/tag/((?:android|extension)-v[0-9.]+)", probe_url("https://killjoy.day/"))
+                if tags:
+                    return "Links to " + ", ".join(tag.decode() for tag in tags)
             return "no build manifest"
         return "responding" if json.loads(body) else "empty response"
     except (OSError, ValueError) as error:
@@ -61,6 +69,16 @@ with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
         print(f"* {report[key]['tagName']} (`{report[key]['commit'][:10]}`)", file=summary)
     for key in targets:
         print(f"* {key} — {report[key]['live']}", file=summary)
+    play = report["play"]["state"] or {}
+    for release in play.get("releases", []):
+        print(f"* Play Alpha — {release['status']} {release['versionCodes']}", file=summary)
+    chrome = report["chrome"]["state"] or {}
+    for field in ("publishedItemRevisionStatus", "submittedItemRevisionStatus"):
+        if field in chrome:
+            revision = chrome[field]
+            versions = [c.get("crxVersion") for c in revision.get("distributionChannels", [])]
+            print(f"* Chrome — {revision['state']} {versions}", file=summary)
     for key in ("play", "chrome"):
-        print(f"* {key} — {report[key]['job']}", file=summary)
+        if report[key]["job"] != "success":
+            print(f"* {key} status unavailable", file=summary)
     print("~~~json", text, "~~~", sep="\n", file=summary)

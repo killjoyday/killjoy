@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
+      actions: write
     outputs:
       ci: ${{ steps.check.outputs.ci }}
     steps:
@@ -47,7 +47,11 @@ jobs:
           if [[ "${{ inputs.android || inputs.play || inputs.extension || inputs.chrome }}" == true ]]; then
             [[ "$NOTES" =~ [^[:space:]] && ${#NOTES} -le 500 ]] || exit 1
           fi
-          ci=$(bash scripts/ci/verified-run.sh)
+          if ! ci=$(bash scripts/ci/verified-run.sh); then
+            run=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/dispatches" -f ref=main -F return_run_details=true --jq .workflow_run_id)
+            gh run watch "$run" --interval 20 --exit-status
+            ci=$(bash scripts/ci/verified-run.sh)
+          fi
           echo "ci=$ci" >> "$GITHUB_OUTPUT"
   android:
     needs: verify
@@ -72,6 +76,7 @@ jobs:
         with:
           name: release-android
           path: android.json
+          overwrite: true
   play:
     needs: android
     if: inputs.play
@@ -106,6 +111,7 @@ jobs:
         with:
           name: release-extension
           path: extension.json
+          overwrite: true
   chrome:
     needs: extension
     if: inputs.chrome
@@ -147,6 +153,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
+          pattern: '!(release-manifest-*)'
           merge-multiple: true
       - env:
           JOBS: ${{ toJSON(needs) }}

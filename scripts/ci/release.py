@@ -108,8 +108,8 @@ def android(directory, sha, v):
     cert = run("keytool", "-printcert", "-jarfile", bundle).replace(":", "").lower()
     if "jar verified." not in verified or "unsigned entries" in verified or CERT not in cert:
         raise ValueError("Unexpected bundle signature")
-    if not any(a["name"] == bundle.name and a["digest"] == digest(bundle) for a in info["assets"]):
-        raise ValueError("Bundle digest mismatch")
+    if {a["name"]: a["digest"] for a in info["assets"]} != {p.name: digest(p) for p in (apk, bundle)}:
+        raise ValueError("Signing draft digests differ")
     return [apk.rename(directory / f"killjoy-{v['android']}.apk")], digest(bundle)
 
 
@@ -130,12 +130,27 @@ def promote(product):
     v = versions()
     version = v[product]
     tag = f"{product}-v{version}"
+    # A retry can follow a fresh full CI run. Keep the original manifest and
+    # packages once published. Never replace them with a rebuild.
+    releases = json.loads(gh("release", "list", "--limit", "100", "--json", "tagName,isDraft"))
+    if any(r["tagName"] == tag and not r["isDraft"] for r in releases):
+        if gh("api", "repos/{owner}/{repo}/commits/" + tag, "--jq", ".sha") != sha:
+            raise ValueError("This version has already shipped from a different commit")
+        record = json.loads(gh("release", "download", tag, "-p", "release.json", "-O", "-"))
+        assets = json.loads(gh("release", "view", tag, "--json", "assets"))["assets"]
+        available = {a["name"]: a["digest"] for a in assets}
+        if (record["commit"] != sha or record["tag"] != tag or not record["assets"]
+                or not record["assets"].items() <= available.items()):
+            raise ValueError("Published release no longer matches its manifest")
+        Path(product + ".json").write_text(json.dumps(record, indent=2))
+        return
     with tempfile.TemporaryDirectory(dir=".") as tmp:
         directory = Path(tmp)
         record = dict(commit=sha, ci=ci, tag=tag)
         if product == "android":
             files, record["bundle"] = android(directory, sha, v)
             record["versionCode"] = v["code"]
+            record["certificate"] = CERT
         else:
             files = extension(directory, ci, version)
         record["assets"] = {p.name: digest(p) for p in files}

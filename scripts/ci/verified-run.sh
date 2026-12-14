@@ -8,9 +8,9 @@ repo="repos/$GITHUB_REPOSITORY"
   exit 1
 }
 runs=$(gh api "$repo/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" |
-  jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+  jq -r --arg full "${FULL:-false}" --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
   .workflow_runs[] | select(.head_sha == $sha and .head_repository.full_name == $repo and
-    (.event == "push" or .event == "workflow_dispatch")) | .id')
+    (($full != "true" and .event == "push") or .event == "workflow_dispatch")) | .id')
 for id in $runs; do
   jobs=$(gh api "$repo/actions/runs/$id/jobs?per_page=100")
   jq -e '.jobs | any(.name == "Killjoy CI" and .conclusion == "success")' <<<"$jobs" >/dev/null || continue
