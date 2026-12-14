@@ -324,8 +324,7 @@ export class RelayClient {
 }
 
 /** A new account with a root device that may do everything. */
-export async function createTestAccount(base: string, fetchFn?: Fetch, signupToken?: string) {
-  const account = randomId("a_");
+export async function createTestAccount(base: string, fetchFn?: Fetch, signupToken?: string, account = randomId("a_")) {
   const me = await newPerson();
   const person = me.person;
   const root = await Identity.generate();

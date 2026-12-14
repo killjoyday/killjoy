@@ -11,6 +11,7 @@ export const signupToken = process.env.KILLJOY_TEST_SIGNUP_TOKEN ?? "test";
 
 export const shared = {
   define: {
+    __KILLJOY_TEST_ACCOUNT__: JSON.stringify(process.env.KILLJOY_TEST_ACCOUNT ?? ""),
     __KILLJOY_TEST_RELAY__: JSON.stringify(relayUrl),
     __KILLJOY_TEST_SIGNUP_TOKEN__: JSON.stringify(signupToken),
   },

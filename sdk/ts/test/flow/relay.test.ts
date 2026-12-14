@@ -39,10 +39,12 @@ async function refusal(promise: Promise<unknown>): Promise<RelayError> {
   return error as RelayError;
 }
 
+declare const __KILLJOY_TEST_ACCOUNT__: string;
+
 describe("every relay endpoint", () => {
   const root = Identity.generate();
   const relay = new RelayClient({ baseUrl: RELAY, identity: root });
-  const account = newAccountId();
+  const account = __KILLJOY_TEST_ACCOUNT__ || newAccountId();
   // The person key signs the root grant once; only its public half stays in the grants.
   const personKey = Identity.generate();
   const person = personIdFor(personKey.signKey);
@@ -210,6 +212,8 @@ describe("every relay endpoint", () => {
       onHello: (hello) => hellos.push(hello.head),
     });
     await until(() => hellos.length > 0, "the hello");
+    expect((await appRelay.listGrants(account)).grants.length).toBeGreaterThan(0);
+    expect((await appRelay.listStreams(account)).length).toBeGreaterThan(0);
 
     const first = seal(root, summary, streamKey.publicKey, "core/total", "total/2026-12-06/video");
     const appended = await relay.appendEvents(account, [first]);

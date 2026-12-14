@@ -20,6 +20,14 @@ Updated as work lands. Newest first.
 
 ## 2026-12-13
 
+- **Signed subscription requests**. The Rust and TypeScript clients can append and refresh grants and streams on a negotiated connection. HTTP remains available for older peers, larger batches and recovery. The separate relay allowlist defaults to empty. [Integrated measurements, costs and rollback](relay-rollout.md) include a year of signed synthetic traffic and both storage formats.
+
+- **Packed relay storage**. Optional per-account pages behind the existing API, with a transactional reverse conversion. Exercised locally against the legacy store and across eviction. Both live opt-in and migration remain off.
+
+- **Relay architecture study**. [Cost audit, segment and group commit experiments](relay-design.md) compare full sync with local-detail tradeoffs. The one-cent goal depends on traffic and maintenance. Only local prototypes ran.
+
+- **Sync relay cost**. Slot replacements update the existing row, new accounts store old receipts directly by id, and retries and unchanged usage avoid extra writes. Traces are sampled at 1%. [Local measurements and monthly estimates](relay-cost.md) include both account layouts. No deployment or migration.
+
 - **Mac desktop**. `killjoyd` uses `killjoy-macos` for foreground bundle IDs, idle time and app blocks in a signed-in Mac session. A native helper asks before installing the user's login agent. The shared Electron window and `killjoy service` use that same helper. Blocks hide the app, preserving open work even when a rule requests closing. There is no device lockout or tamper resistance. See [Mac setup and verification](../packaging/macos/README.md) for packaging, capability limits and the hardware checks still needed. Distribution signing and notarisation remain outstanding.
   - [macOS 15 on Apple silicon](https://github.com/killjoyday/killjoy/actions/runs/49013555296) passed at `2a06311` with the shared Electron sources at `ee335d5`. Ten Rust tests passed. The runner loaded a disposable LaunchAgent, checked the daemon and CLI, observed the fixture’s bundle ID and idle reading, hid it under a real rule, verified the receipt and brought back the same process after retirement. The ad-hoc signed Electron app opened Rules and quit with the daemon still running. The consent dialogs, a complete idle interval, logout, sleep, updates, Intel and Developer ID distribution still need testing.
   - On the Linux builder, 193 tests passed across the API, CLI, daemon, Linux, Mac and Windows crates. One manual fixture generator was ignored. These Windows tests exercise portable code only.

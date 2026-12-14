@@ -9,6 +9,7 @@ mod auth;
 mod client;
 mod error;
 pub mod runtime;
+mod socket;
 mod subscribe;
 pub mod transport;
 mod types;
