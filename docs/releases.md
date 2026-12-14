@@ -66,6 +66,10 @@ as secrets in each environment. Use dedicated tokens scoped to the deployment an
 Worker version reads. Set the repository variable AUTO_DEPLOY to true once the dashboard
 and site environments are ready. Clearing it pauses automatic deployments.
 
+For the two static Workers, grant Individual Workers Editor on `killjoy-site`
+and `killjoy-web-app`. CI uploads and promotes Worker versions. It leaves existing
+custom domains in place. Configure any domain changes separately.
+
 Green main pushes with dashboard or website artifacts deploy those targets automatically.
 A newer main commit supersedes an older run. If the newer commit did not touch the same
 target, use Release to catch up. Connector, accounts and relay are manual. For a manual
