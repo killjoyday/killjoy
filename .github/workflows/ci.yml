@@ -46,6 +46,7 @@ jobs:
       extension: ${{ steps.filter.outputs.extension }}
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
+      upgrade: ${{ steps.filter.outputs.upgrade }}
       icons: ${{ steps.filter.outputs.icons }}
       site: ${{ steps.filter.outputs.site }}
       has_connector: ${{ steps.present.outputs.connector }}
@@ -150,6 +151,9 @@ jobs:
               - 'sdk/ts/**'
               - 'testdata/vectors/**'
               - '.github/workflows/ci.yml'
+            upgrade:
+              - 'scripts/ci/android-upgrade.sh'
+              - 'android/app/src/androidTest/**'
             android:
               - 'android/**'
               - 'crates/**'
@@ -838,7 +842,7 @@ jobs:
           ./gradlew "-Pkilljoy.abis=${KILLJOY_ANDROID_ABIS// /,}" :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest
 
       - name: Enforce a rule before and after upgrading from the previous Android tag
-        if: github.event_name == 'schedule' || inputs.nightly
+        if: github.event_name == 'schedule' || inputs.nightly || (github.event_name == 'pull_request' && needs.changes.outputs.upgrade == 'true')
         timeout-minutes: 35
         env:
           GH_TOKEN: ${{ github.token }}

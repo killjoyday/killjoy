@@ -8,7 +8,9 @@ export ANDROID_AVD_HOME="$HOME/.android/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sdk=$ANDROID_HOME/cmdline-tools/latest/bin
 image='system-images;android-35;default;x86_64'
-"$sdk/sdkmanager" --install emulator "$image"
+"$sdk/sdkmanager" --install emulator platform-tools "$image"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
+adb start-server
 "$sdk/avdmanager" create avd -f -n upgrade -d pixel -k "$image" <<<no
 "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx upgrade
 sudo chmod 666 /dev/kvm
@@ -34,6 +36,7 @@ adb shell settings put secure enabled_accessibility_services day.killjoy/day.kil
 adb shell settings put secure accessibility_enabled 1
 for phase in seed upgrade; do
   if [[ $phase == upgrade ]]; then adb install -r "$apk"; fi
-  timeout 90 adb shell am instrument -w -e phase "$phase" -e class day.killjoy.app.EnforcementUpgradeTest     day.killjoy.test/androidx.test.runner.AndroidJUnitRunner | tee "$phase.log"
+  timeout 90 adb shell am instrument -w -e phase "$phase" -e class day.killjoy.app.EnforcementUpgradeTest \
+    day.killjoy.test/androidx.test.runner.AndroidJUnitRunner | tee "$phase.log"
   grep -Fq 'OK (1 test)' "$phase.log"
 done
