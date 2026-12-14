@@ -1,5 +1,7 @@
 # Windows
 
+For the per-user installer and setup, see [Killjoy on your computer](desktop.md). The Electron app registers at login under the current user and runs the native service in that desktop session.
+
 Killjoy on Windows is the `killjoy-windows` crate: the `killjoy-platform` observer and
 enforcer, the named-pipe transport for the local API, and a foreground
 service binary (`killjoy-windows-service`) that runs the whole stack so it can be

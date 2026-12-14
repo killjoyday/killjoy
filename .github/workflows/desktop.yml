@@ -1,0 +1,102 @@
+name: Desktop installers
+on:
+  push:
+    branches: [apple/electron]
+  pull_request:
+    paths: ['desktop/**', 'web/**', 'crates/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RUSTFLAGS: '-C debuginfo=0'
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d
+        with:
+          version: 11
+      - name: Build dashboard and check shell
+        shell: bash
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+          cd desktop
+          npm ci
+          npm test
+          mkdir native
+      - name: Build, install and exercise Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm xvfb openbox xterm xdotool
+          cargo build --locked -p killjoy-cli -p killjoyd --bin killjoy --bin killjoyd
+          cp target/debug/{killjoy,killjoyd} desktop/native/
+          cd desktop
+          npm run package -- --linux
+          sudo apt-get install -y ./dist/*.deb
+          export XDG_RUNTIME_DIR=$(mktemp -d "${RUNNER_TEMP}/kj.XXXXXX")
+          xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- node test/installed.cjs /opt/Killjoy/killjoy-desktop
+          sudo dpkg -i dist/*.deb
+          sudo apt-get remove -y killjoy-desktop
+          test ! -e /opt/Killjoy/killjoy-desktop
+      - name: Compile Windows service and installer
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p killjoy-cli -p killjoy-windows --bin killjoy --bin killjoy-windows-service
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/debug/killjoy.exe,target/debug/killjoy-windows-service.exe desktop/native/
+          cd desktop
+          npm run package -- --win nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Windows preview
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        working-directory: desktop
+        run: |
+          $installer = (Get-ChildItem dist/*.exe | Select-Object -First 1).FullName
+          $result = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw 'Installation failed' }
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter Killjoy.exe | Where-Object { $_.Directory.Name -ne 'bin' } | Select-Object -First 1)
+          if (!$exe) { throw 'Installed Killjoy.exe missing' }
+          "INSTALLED_APP=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Open installed app and exercise Windows block
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        working-directory: desktop
+        run: |
+          $source = (Resolve-Path 'test\SampleGame.cs').Path
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /out:dist\SampleGame.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node test/installed.cjs $env:INSTALLED_APP
+      - name: Reinstall and uninstall Windows preview
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        working-directory: desktop
+        run: |
+          $exe = Get-Item $env:INSTALLED_APP
+          $installer = (Get-ChildItem dist -Filter 'Killjoy Setup*.exe' | Select-Object -First 1).FullName
+          $updated = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
+          if ($updated.ExitCode -or !(Test-Path $exe.FullName)) { throw 'Reinstall failed' }
+          $remove = (Get-ChildItem $exe.Directory.FullName -Filter 'Uninstall*.exe').FullName
+          $login = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (!(Get-ItemPropertyValue $login 'day.killjoy.app')) { throw 'Reinstall lost login entry' }
+          $result = Start-Process $remove -ArgumentList '/S' -Wait -PassThru
+          if ($result.ExitCode) { throw "Uninstaller exited with $($result.ExitCode)" }
+          # NSIS can hand off to a temporary copy outside the install directory.
+          $deadline = (Get-Date).AddSeconds(35)
+          while ((Test-Path $exe.FullName) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path $exe.FullName) { throw 'Uninstall left Killjoy.exe installed' }
+          if ((Get-Item $login).GetValueNames() -contains 'day.killjoy.app') {
+            throw 'Uninstall left Killjoy in startup'
+          }
