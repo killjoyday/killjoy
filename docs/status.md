@@ -4,7 +4,7 @@ Updated as work lands. Newest first.
 
 ## 2026-12-16
 
-- The [README](../README.md) now covers the MIT licence, configurable limits and exceptions, and the permissions available to local and hosted MCP agents.
+- The [README](../README.md) now links to the Android test group, Google Play opt-in and Chrome Web Store. It covers the MIT licence, configurable limits and exceptions, and the permissions available to local and hosted MCP agents.
 
 ## 2026-12-15
 

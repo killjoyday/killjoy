@@ -4,6 +4,10 @@
 
 Killjoy is free, open-source screen time software that lets you set and enforce limits across your devices.
 
+> **Android app (closed test)** · [**Join the Google Group**](https://groups.google.com/g/killjoy-android-testers), then [**opt in on Google Play**](https://play.google.com/apps/testing/day.killjoy) with the same account to get the download link.
+>
+> **Browser extension** · [**Install Killjoy from the Chrome Web Store**](https://chromewebstore.google.com/detail/killjoy-screen-time/fcogpoomfjeebnebnmddbbhcmgcnokhi)
+
 You can configure it in considerable detail, either yourself or through an AI agent using the Model Context Protocol (MCP). The most important setting is how long you’re prepared to wait for a change of heart to take effect.
 
 Suppose you give yourself half an hour of YouTube a day and set a 24-hour delay on removing the limit. At 11:14 on Tuesday morning you discover that you need YouTube for work. You can ask to remove the limit immediately and it will come off at 11:14 on Wednesday morning. If you still have the same job by then, it may be worth making a more specific rule.
