@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-16
+
+- The [README](../README.md) now links to the Android test group, Google Play opt-in and Chrome Web Store. It covers the MIT licence, configurable limits and exceptions, and the permissions available to local and hosted MCP agents.
+
 ## 2026-12-15
 
 - **Browser limits**. Extension 0.1.5 checks tabs independently of foreground usage, including after navigation, a worker restart or a disconnected desktop service. The native host supports read-only checks. Local time limits wake the node at the threshold. Chromium tests cover both modes, multiple windows, account and rule changes, and restoring a saved page. See [browser enforcement](browser.md#tab-decisions-and-usage) and [Linux native host releases](releases.md#linux-native-host).
