@@ -2,7 +2,7 @@
 
 # Killjoy
 
-Killjoy is free, open-source screen time software for people who have already seen their screen time and carried on.
+Killjoy is free, open-source screen time software that lets you set and enforce limits across your devices.
 
 You can configure it in considerable detail, either yourself or through an AI agent using the Model Context Protocol (MCP). The most important setting is how long you’re prepared to wait for a change of heart to take effect.
 
