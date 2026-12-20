@@ -38,6 +38,37 @@ def active(worker):
     return dict(deployment=deployment["id"], version=version["version_id"])
 
 
+def desktop_downloads(releases, public):
+    """Use the highest published desktop version for both downloads and in-app updates."""
+    packages = {"windows": "Killjoy-Setup-x64.exe", "linux": "Killjoy-x64.AppImage",
+                "deb": "killjoy-amd64.deb", "rpm": "killjoy-x86_64.rpm"}
+    versions = {tuple(map(int, r["tag_name"][9:].split("."))): r for r in releases
+                if not r["draft"] and re.fullmatch(r"desktop-v\d+\.\d+\.\d+", r["tag_name"])}
+    if not versions:
+        return False
+    release = versions[max(versions)]
+    tag = release["tag_name"]
+    assets = {a["name"]: a["digest"] for a in release["assets"]}
+    record = json.loads(subprocess.check_output(["gh", "release", "download", tag, "-p", "release.json", "-O", "-"]))
+    if record["tag"] != tag or set(record["assets"]) != set(packages.values()) or not record["assets"].items() <= assets.items():
+        raise ValueError("Desktop release differs from its manifest")
+    base = f"https://github.com/killjoyday/killjoy/releases/download/{tag}/"
+    redirects = []
+    feeds = {"latest": [], "latest-linux": []}
+    for target, name in packages.items():
+        checksum = record["sha512"][name]
+        if not re.fullmatch(r"[A-Za-z0-9+/]{86}==", checksum):
+            raise ValueError("Missing desktop update checksum")
+        redirects.append(f"/download/{target} {base}{name} 302\n")
+        feeds["latest" if target == "windows" else "latest-linux"].append(dict(url=base + name, sha512=checksum))
+    (public / "_redirects").write_text("".join(redirects))
+    (public / "desktop").mkdir(exist_ok=True)
+    for channel, files in feeds.items():
+        # JSON is valid YAML and electron-updater reads these channel filenames.
+        (public / "desktop" / (channel + ".yml")).write_text(json.dumps(dict(version=tag[9:], files=files)))
+    return True
+
+
 def prepare_site(sha):
     index = Path("site/public/index.html")
     page = index.read_text()
@@ -49,6 +80,11 @@ def prepare_site(sha):
         page, count = re.subn("releases/tag/" + prefix + r"\d+\.\d+\.\d+", "releases/tag/" + tag, page)
         if not count:
             raise ValueError("Missing download link for " + product)
+    if not desktop_downloads(releases, index.parent):
+        # The first main deployment precedes publication of the first beta.
+        page = re.sub(r"<!-- desktop downloads -->.*?<!-- end desktop downloads -->",
+                      "<li><h3>Windows and Linux</h3><p>Desktop beta coming soon.</p></li>", page, flags=re.S)
+        (index.parent / "_redirects").write_text("/download/* /#get 302\n")
     index.write_text(page)
     Path("site/public/build.txt").write_text(f"commit: {sha}\nindex: {hashlib.sha256(index.read_bytes()).hexdigest()}\n")
 
