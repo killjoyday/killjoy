@@ -18,5 +18,10 @@ for tool in killjoy killjoyd killjoy-macos; do
   test -x "$app/Contents/Resources/bin/$tool"
   lipo "$app/Contents/Resources/bin/$tool" -verify_arch "$(uname -m)"
 done
+# electron-builder skips signing on PRs, including the ad-hoc identity.
+# Sign only the disposable test bundle, without a certificate or keychain.
+if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+  codesign --force --deep --sign - "$app"
+fi
 codesign --verify --deep --strict "$app"
 echo "Built $app"
