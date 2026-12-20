@@ -54,6 +54,10 @@
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
       "include": "uninstall.nsh"
+    },
+    "publish": {
+      "provider": "generic",
+      "url": "https://killjoy.day/desktop/"
     }
   },
   "devDependencies": {
@@ -61,5 +65,13 @@
     "electron-builder": "26.18.0",
     "playwright": "1.65.2"
   },
-  "desktopName": "killjoy-desktop.desktop"
+  "desktopName": "killjoy-desktop.desktop",
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
+  }
 }
