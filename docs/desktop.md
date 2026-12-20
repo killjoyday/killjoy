@@ -1,6 +1,13 @@
 # Killjoy on your computer
 
-These are preview builds. Nothing has been published or signed for distribution.
+The Windows and Linux betas are unsigned. Each includes the app, background service and command line tools. No terminal or account is required.
+
+| Computer | Download |
+| --- | --- |
+| Windows x64 | [Killjoy Setup](https://killjoy.day/download/windows) |
+| Ubuntu or Debian x86-64 | [Debian package](https://killjoy.day/download/deb) |
+| Fedora x86-64 | [RPM package](https://killjoy.day/download/rpm) |
+| Other Linux x86-64 | [AppImage](https://killjoy.day/download/linux) |
 
 ## Install and try one block
 
@@ -28,7 +35,9 @@ Close the window to leave Killjoy in the tray. Open it again from the tray or th
 
 ## Upgrade and remove
 
-Install a newer build over the old one. For an AppImage, replace the file in place and open it once. Sign out and back in for the new service binary. The existing service continues enforcing during the update. An independently installed service needs its own update.
+The Windows and Linux apps check for updates after launch and daily while running. The tray menu also has **Check for updates**. Killjoy downloads the matching installer automatically and asks before installing. Choose **Later** to keep working. Ubuntu, Debian and Fedora packages open in your software installer for confirmation.
+
+To update manually, install a newer build over the old one. For an AppImage, replace the file in place and open it once. Sign out and back in for the new service binary. The existing service continues enforcing during the update. An independently installed service needs its own update.
 
 Removing the app can interrupt enforcement on this device. It doesn’t retire rules, remove a device from an account or cancel guard restrictions. First remove your blocks in Rules, wait for retirement and any required approvals, then use **Setup → Remove from login**. If you are leaving an account, check the effect on shared limits with the other devices. Quit the window and uninstall from Windows Installed apps or your Linux software manager, or delete the AppImage. Sign out to finish stopping the Windows or Linux service. A separately managed service or Linux guard stays installed. If you enabled the GNOME extension, you can remove it in Extensions.
 

@@ -2,6 +2,9 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      desktop:
+        description: Publish the Windows and Linux beta and refresh the website
+        type: boolean
       android:
         description: Publish the locally signed Android patch on GitHub
         type: boolean
@@ -44,7 +47,7 @@ jobs:
           FULL: 'true'
           NOTES: ${{ inputs.notes }}
         run: |
-          if [[ "${{ inputs.android || inputs.play || inputs.extension || inputs.chrome }}" == true ]]; then
+          if [[ "${{ inputs.desktop || inputs.android || inputs.play || inputs.extension || inputs.chrome }}" == true ]]; then
             [[ "$NOTES" =~ [^[:space:]] && ${#NOTES} -le 500 ]] || exit 1
           fi
           if ! ci=$(bash scripts/ci/verified-run.sh); then
@@ -53,6 +56,36 @@ jobs:
             ci=$(bash scripts/ci/verified-run.sh)
           fi
           echo "ci=$ci" >> "$GITHUB_OUTPUT"
+  installers:
+    if: inputs.desktop
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop.yml
+  desktop:
+    needs: [verify, installers]
+    if: inputs.desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ needs.verify.outputs.ci }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          FULL=true bash scripts/ci/verified-run.sh
+          python3 scripts/ci/release.py promote desktop
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-desktop
+          path: desktop.json
+          overwrite: true
   android:
     needs: verify
     if: inputs.android || inputs.play
@@ -157,9 +190,10 @@ jobs:
           path: ${{ env.TARGET }}.json
           overwrite: true
   site:
-    needs: [verify, android, extension]
+    needs: [verify, android, extension, desktop]
     if: >-
-      !cancelled() && inputs.site && needs.verify.result == 'success' &&
+      !cancelled() && (inputs.site || inputs.desktop) &&
+      (!inputs.desktop || needs.desktop.result == 'success') && needs.verify.result == 'success' &&
       (! (inputs.android || inputs.play) || needs.android.result == 'success') &&
       (! (inputs.extension || inputs.chrome) || needs.extension.result == 'success')
     permissions:
@@ -170,7 +204,7 @@ jobs:
       TARGET: site
     steps: *deploy
   summary:
-    needs: [verify, android, extension, play, chrome, site, dashboard]
+    needs: [verify, installers, desktop, android, extension, play, chrome, site, dashboard]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -178,7 +212,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          pattern: '{deployment-*,release-android,release-extension,report-*}'
+          pattern: '{deployment-*,release-desktop,release-android,release-extension,report-*}'
           merge-multiple: true
       - env:
           JOBS: ${{ toJSON(needs) }}

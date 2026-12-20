@@ -19,6 +19,14 @@ shared limits, revocation, withheld events and recovery. The emulator runs both 
 upgrade from the last Android tag using one disposable debug certificate. Physical device
 checks for permissions, power management and enforcement still belong in release testing.
 
+## Windows and Linux beta
+
+For the next patch run `npm --prefix desktop version patch --no-git-tag-version` and merge the two version files. From the [Release workflow](https://github.com/killjoyday/killjoy/actions/workflows/release.yml) on main, select **desktop** and supply notes. This includes a website refresh. The desktop workflow on its own only builds and tests.
+
+Full CI must pass on the same commit. The installer jobs build release binaries and exercise the installed Windows and Debian packages. The Linux job also checks the RPM architecture and extracts the AppImage update configuration. Promotion publishes those four files in a GitHub pre-release named `desktop-v<version>` with checksums and a manifest. Treat versions as immutable.
+
+The site points `/download/windows`, `/download/linux`, `/download/deb` and `/download/rpm` at the highest published desktop version. It also serves electron-updater feeds with SHA-512 hashes from the same release. Verify each redirect and both feeds under `/desktop/` after promotion. If the website step fails after publishing, rerun Release with just **site**. For a bad build, ship a higher patch version. Installed apps do not downgrade.
+
 ## Linux native host
 
 The extension pre-release also carries `killjoy-native-linux-x86_64-<version>.tar.gz`.

@@ -1,4 +1,5 @@
 """Prepare patch commits locally, then promote immutable packages on GitHub."""
+import base64
 import hashlib
 import json
 import os
@@ -131,10 +132,22 @@ def extension(directory, run_id, version):
     return [*files, native]
 
 
+def desktop(directory, run_id):
+    for platform in ("Windows", "Linux"):
+        gh("run", "download", run_id, "-n", "desktop-" + platform, "-D", str(directory))
+    files = [directory / name for name in (
+        "Killjoy-Setup-x64.exe", "Killjoy-x64.AppImage", "killjoy-amd64.deb", "killjoy-x86_64.rpm")]
+    if set(directory.iterdir()) != set(files) or not all(p.is_file() and p.stat().st_size for p in files):
+        raise ValueError("Expected all four desktop installers")
+    return files
+
+
 def promote(product):
     sha, ci = os.environ["GITHUB_SHA"], os.environ["CI_RUN"]
     v = versions()
-    version = v[product]
+    version = json.loads(Path("desktop/package.json").read_text())["version"] if product == "desktop" else v[product]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Expected a numeric release version")
     tag = f"{product}-v{version}"
     # A retry can follow a fresh full CI run. Keep the original manifest and
     # packages once published. Never replace them with a rebuild.
@@ -157,6 +170,14 @@ def promote(product):
             files, record["bundle"] = android(directory, sha, v)
             record["versionCode"] = v["code"]
             record["certificate"] = CERT
+        elif product == "desktop":
+            record["installersRun"] = os.environ["GITHUB_RUN_ID"]
+            files = desktop(directory, record["installersRun"])
+            record["sha512"] = {}
+            for path in files:
+                with path.open("rb") as stream:
+                    checksum = hashlib.file_digest(stream, "sha512").digest()
+                record["sha512"][path.name] = base64.b64encode(checksum).decode()
         else:
             files = extension(directory, ci, version)
         record["assets"] = {p.name: digest(p) for p in files}

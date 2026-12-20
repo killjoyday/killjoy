@@ -101,6 +101,16 @@ async function launch() {
       win.hide();
     }
   });
+  const updateItems = [];
+  if (!mac && app.isPackaged && process.arch === 'x64') {
+    const check = require('./updates.cjs').updates({
+      updater: require('electron-updater').autoUpdater, win, app, dialog, shell,
+      image: process.platform === 'linux' && process.env.APPIMAGE,
+    });
+    updateItems.push({ label: 'Check for updates…', click: () => { show(); void check(true); } });
+    setTimeout(check, 30_000).unref();
+    setInterval(check, 24 * 60 * 60 * 1000).unref();
+  }
   const screens = ['Today', 'Rules', 'History', 'Devices', 'Setup'];
   const links = () =>
     screens.map((label, index) => ({
@@ -112,7 +122,7 @@ async function launch() {
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(mac ? [{ role: 'appMenu' }] : []),
-      { label: 'Killjoy', submenu: [...links(), { type: 'separator' }, { role: 'close' }, quit] },
+      { label: 'Killjoy', submenu: [...links(), ...updateItems, { type: 'separator' }, { role: 'close' }, quit] },
       { role: 'editMenu' },
       {
         label: 'View',
@@ -138,6 +148,7 @@ async function launch() {
       Menu.buildFromTemplate([
         { label, enabled: false },
         ...links(),
+        ...updateItems,
         { type: 'separator' },
         { label: 'Quitting leaves the service running', enabled: false },
         quit,

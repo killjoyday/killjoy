@@ -1,7 +1,6 @@
 name: Desktop installers
 on:
-  push:
-    branches: [apple/electron]
+  workflow_call:
   pull_request:
     paths: ['desktop/**', 'web/**', 'crates/**', '.github/workflows/desktop.yml']
   workflow_dispatch:
@@ -20,6 +19,8 @@ jobs:
       RUSTFLAGS: '-C debuginfo=0'
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
@@ -40,11 +41,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm xvfb openbox xterm xdotool
-          cargo build --locked -p killjoy-cli -p killjoyd --bin killjoy --bin killjoyd
-          cp target/debug/{killjoy,killjoyd} desktop/native/
+          cargo build --locked --release -p killjoy-cli -p killjoyd --bin killjoy --bin killjoyd
+          cp target/release/{killjoy,killjoyd} desktop/native/
           cd desktop
           npm run package -- --linux
+          test "$(rpm -qp --queryformat '%{ARCH}' dist/*.rpm)" = x86_64
+          test "$(dpkg-deb -f dist/*.deb Architecture)" = amd64
+          chmod +x dist/*.AppImage
+          dist/*.AppImage --appimage-extract resources/app-update.yml
+          test -s squashfs-root/resources/app-update.yml
           sudo apt-get install -y ./dist/*.deb
+          grep -Fx deb /opt/Killjoy/resources/package-type
+          grep -F https://killjoy.day/desktop/ /opt/Killjoy/resources/app-update.yml
           export XDG_RUNTIME_DIR=$(mktemp -d "${RUNNER_TEMP}/kj.XXXXXX")
           xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- node test/installed.cjs /opt/Killjoy/killjoy-desktop
           sudo dpkg -i dist/*.deb
@@ -53,9 +61,9 @@ jobs:
       - name: Compile Windows service and installer
         if: runner.os == 'Windows'
         run: |
-          cargo build --locked -p killjoy-cli -p killjoy-windows --bin killjoy --bin killjoy-windows-service
+          cargo build --locked --release -p killjoy-cli -p killjoy-windows --bin killjoy --bin killjoy-windows-service
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item target/debug/killjoy.exe,target/debug/killjoy-windows-service.exe desktop/native/
+          Copy-Item target/release/killjoy.exe,target/release/killjoy-windows-service.exe desktop/native/
           cd desktop
           npm run package -- --win nsis
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -69,6 +77,8 @@ jobs:
           if ($result.ExitCode) { throw 'Installation failed' }
           $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter Killjoy.exe | Where-Object { $_.Directory.Name -ne 'bin' } | Select-Object -First 1)
           if (!$exe) { throw 'Installed Killjoy.exe missing' }
+          $config = Join-Path $exe.Directory.FullName 'resources/app-update.yml'
+          if (!(Select-String -Path $config -SimpleMatch 'https://killjoy.day/desktop/')) { throw 'Missing update feed' }
           "INSTALLED_APP=$($exe.FullName)" >> $env:GITHUB_ENV
       - name: Open installed app and exercise Windows block
         if: runner.os == 'Windows'
@@ -100,3 +110,23 @@ jobs:
           if ((Get-Item $login).GetValueNames() -contains 'day.killjoy.app') {
             throw 'Uninstall left Killjoy in startup'
           }
+
+      - name: Stage only the tested build
+        shell: bash
+        working-directory: desktop
+        run: |
+          mkdir installers
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp dist/"Killjoy Setup"*.exe installers/Killjoy-Setup-x64.exe
+          else
+            cp dist/*.AppImage installers/Killjoy-x64.AppImage
+            cp dist/*.deb installers/killjoy-amd64.deb
+            cp dist/*.rpm installers/killjoy-x86_64.rpm
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-${{ runner.os }}
+          path: desktop/installers/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
