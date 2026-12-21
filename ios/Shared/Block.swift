@@ -133,8 +133,7 @@ enum LocalStore {
         try JSONEncoder().encode(blocks).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    // Slot numbers are reused, activity names never are. A delayed threshold
-    // must not consume the allowance of another day, even for the same apps.
+    // A stale threshold must not consume another registration’s allowance.
     static func markReached(_ activity: DeviceActivityName, event: DeviceActivityEvent.Name = Block.limit, in blocks: inout [Block]) -> Bool {
         guard let i = blocks.firstIndex(where: { $0.activity == activity }),
               blocks[i].allowance != nil else { return false }
@@ -146,9 +145,10 @@ enum LocalStore {
             blocks[i].bonus?.earned = true
             return true
         }
-        guard event == Block.limit && (!blocks[i].reached || (blocks[i].repeating != nil && !blocks[i].limitReached))
-        else { return false }
-        blocks[i].reachedDay = selectionDay(plan: blocks[i].plan)
+        guard event == Block.limit else { return false }
+        let day = selectionDay(plan: blocks[i].plan)
+        if blocks[i].reached && (blocks[i].reachedDay == nil || blocks[i].reachedDay == day) { return false }
+        blocks[i].reachedDay = day
         blocks[i].reached = true
         return true
     }
@@ -176,9 +176,20 @@ enum LocalStore {
                         changed = true
                     }
                 }
-                blocks[i].apply()
             }
-            if changed { try save(blocks, at: file) }
+            if changed {
+                do { try save(blocks, at: file) }
+                catch {
+                    // A failed write must never grant a bonus or release a shield.
+                    if let callback, event == Block.limit || event == Block.maximum {
+                        blocks.first { $0.activity == callback && $0.limitReached }?.apply()
+                    }
+                    throw error
+                }
+            }
+            for block in blocks where callback == nil || callback == block.activity || callback == block.relock {
+                block.apply()
+            }
             return blocks
         }
     }
