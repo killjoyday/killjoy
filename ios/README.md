@@ -66,9 +66,25 @@ Register explicit App IDs with these proposed identifiers. Request Family Contro
 | Close | day.killjoy.ios.Close | No | Close the shielded app or site without granting access |
 | Report | day.killjoy.ios.Report | No | Render local usage totals |
 
-Suggested application wording
+### Family Controls distribution request drafts
 
-> Killjoy lets an individual voluntarily schedule time away from apps on their own iPhone. The person requests Screen Time access, picks apps, categories or websites using Apple’s picker and confirms scheduled blocks or usage limits. Device Activity wakes our monitor to apply or remove Managed Settings shields. The configuration extension explains the restriction and the action extension closes the app. No child or family supervision is involved. Opaque selections stay on the device. Screen Time measures local usage for threshold notifications and a seven-day report. We do not send usage or app identities to other devices. Optional pairing syncs an encrypted, device-scoped commitment with a random reference, never Apple tokens. The person can revoke access in Settings.
+For each identifier, check **Capability Requests** in [Certificates, Identifiers & Profiles](https://developer.apple.com/account/resources/identifiers/list). Check for an existing approval or pending request before submitting. Use the shared purpose and the relevant target description below. These drafts do not establish registration or approval.
+
+**Shared purpose**
+
+Killjoy helps people manage their own screen time. Each person authorizes individual Screen Time access on their iPhone and uses Apple’s picker to choose apps, categories or websites. They set a schedule or usage allowance and can configure limited exceptions. They can revoke authorization in Settings. Killjoy does not supervise children or manage other people’s devices.
+
+**Target descriptions**
+
+- **Killjoy** requests individual authorization, presents the system picker, schedules Device Activity monitoring and displays the local report. A person can choose to link an account schedule to items they select on this iPhone.
+- **Monitor** receives interval and usage threshold callbacks. It reads the selection and schedule from the shared App Group and applies or clears Managed Settings shields. This lets a rule take effect while the main app is closed.
+- **Shield** provides a consistent explanation for a blocked app, category or website. It directs the person to open Killjoy for rule details. It does not display or store the identity of the shielded item.
+- **Close** handles the Close button for shielded apps, categories and websites. It returns the system close action. It cannot grant extra time or change a rule.
+- **Report** displays daily activity durations for the past seven days. It aggregates Screen Time data inside the report extension and renders the results there. It has no shared App Group.
+
+**Data handling**
+
+Apple selection tokens and iPhone usage thresholds remain on the device. The main app and Monitor share local rule state through an App Group. The report extension does not export activity totals. Optional encrypted account sync can include schedules, random selection references, exception settings such as a chosen NFC tag identifier, and unlock requests and decisions. It excludes Apple selection tokens and iPhone Screen Time usage.
 
 Before distribution, review the archive privacy report and App Store privacy answers, encryption/export compliance, policy URL, app record, identifiers and device evidence. No registration or submission is automated. For development use an authorized team and development profiles on a physical phone.
 
