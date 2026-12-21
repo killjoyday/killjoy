@@ -41,11 +41,11 @@ struct AccountActions: View {
                     }
                 }
             } else { Text("Couldn’t check unlock requests.") }
-            DisclosureGroup("Link another device") {
+            DisclosureGroup("Link a device, app or agent") {
                 if let preview {
                     Text(preview.name).font(.headline)
                     if preview.kind == "device" {
-                        Text("Only link a device you recognise. It can read encrypted account data and participate in shared rules.")
+                        Text("Only link a device you recognise. This grants full device access, including encrypted account data and shared rules.")
                         Button("Link device") {
                             run {
                                 try await phone.admit(cleaned, preview: preview)
@@ -53,7 +53,15 @@ struct AccountActions: View {
                                 code = ""
                             }
                         }.buttonStyle(Primary())
-                    } else { Text("Manage app and agent permissions from another device.") }
+                    } else {
+                        GrantEditor(kind: preview.kind) { draft in
+                            run {
+                                try await phone.admit(cleaned, preview: preview, draft: draft)
+                                self.preview = nil
+                                code = ""
+                            }
+                        }
+                    }
                     Button("Cancel") { self.preview = nil; code = "" }
                 } else {
                     TextField("Pairing code", text: $code).textInputAutocapitalization(.never)

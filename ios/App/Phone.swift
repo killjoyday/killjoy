@@ -34,6 +34,7 @@ struct Snapshot {
     let missing: Set<String>
     let otherRules: [RuleView]
     let clients: [DeviceInfoView]?
+    let proposals: [ProposalView]?
     let requests: [UnlockRequestView]?
     let link: AccountLinkStateView
     var monitored: Bool { !blocks.isEmpty && missing.isEmpty }
@@ -102,6 +103,7 @@ actor Phone {
                         blocks: blocks.filter { $0.phase != .ended }.sorted { $0.start < $1.start },
                         missing: missing, otherRules: others,
                         clients: status.account == nil ? nil : (try? core.devices()),
+                        proposals: status.account == nil ? nil : (try? core.proposals()),
                         requests: status.account == nil ? nil : (try? core.unlockRequests(status: .open, forMe: true, ruleId: nil)),
                         link: try core.accountLinkState())
     }
@@ -126,11 +128,26 @@ actor Phone {
         try node().inspectPairing(code: code)
     }
 
-    func admit(_ code: String, preview: PairingPreviewView) throws {
+    func admit(_ code: String, preview: PairingPreviewView, draft: AccessDraft? = nil) throws {
         let current = try inspect(code)
-        guard current.clientId == preview.clientId, current.kind == "device", current.name == preview.name
+        guard current.clientId == preview.clientId, current.kind == preview.kind, current.name == preview.name
         else { throw LocalStore.Failure.unavailable }
-        _ = try node().acceptPairing(code: code)
+        let core = try node()
+        if current.kind == "device" && draft == nil {
+            _ = try core.acceptPairing(code: code)
+        } else if let draft, ["app", "agent"].contains(current.kind) {
+            let now = try core.status().now
+            _ = try core.admitClient(code: code, kind: current.kind, grant: draft.choice(now: now))
+        } else { throw LocalStore.Failure.unavailable }
+    }
+
+    func respond(_ proposal: ProposalView, accept: Bool) throws {
+        let core = try node()
+        if accept {
+            _ = try core.acceptProposal(eventId: proposal.eventId)
+        } else {
+            try core.declineProposal(eventId: proposal.eventId, reason: nil)
+        }
     }
 
     func answer(_ request: UnlockRequestView, grant: Bool) throws {

@@ -8,7 +8,7 @@ struct KilljoyApp: App {
     var body: some Scene { WindowGroup { Home() } }
 }
 
-private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage }
+private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage, inbox }
 
 struct Home: View {
     @Environment(\.scenePhase) private var scene
@@ -24,6 +24,7 @@ struct Home: View {
     @State private var draft = FamilyActivitySelection()
     @State private var start = Date().addingTimeInterval(300)
     @State private var minutes = 30
+    @State private var allowance = 30
     @State private var showReport = false
 
     @State private var frequency = Frequency.once
@@ -40,7 +41,7 @@ struct Home: View {
         return false
     }
     private var windows: [DateInterval] {
-        (try? frequency.windows(start: start, minutes: minutes, days: days, dailyLimit: limit)) ?? []
+        (try? frequency.windows(start: start, minutes: limit ? allowance : minutes, days: days, dailyLimit: limit)) ?? []
     }
     private var available: Int { LocalStore.capacity - (snapshot?.blocks.count ?? 0) }
     var body: some View {
@@ -67,6 +68,9 @@ struct Home: View {
                 case .account: account
                 case .devices: devices
                 case .usage: usage
+                case .inbox:
+                    title("Proposals")
+                    Inbox(proposals: snapshot?.proposals, phone: phone) { await refresh() }
                 }
             }.padding(24).disabled(busy)
         }
@@ -106,6 +110,7 @@ struct Home: View {
         if next == .rule {
             start = Date().addingTimeInterval(300)
             minutes = 30
+            allowance = 30
             frequency = .once
             days = 7
             limit = false
@@ -214,8 +219,11 @@ struct Home: View {
             Fact("Apps, categories & sites", selection.count == 0 ? "Choose ›" : "\(selection.count) selected ›")
         }.disabled(!approved)
         DatePicker("Starts", selection: $start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-        Stepper(limit ? "Allow \(minutes) minutes" : "Block for \(minutes) minutes",
-                value: $minutes, in: 15...1380, step: 15)
+        if limit {
+            Stepper("Allow \(allowance) minutes", value: $allowance, in: 5...1380, step: 5)
+        } else {
+            Stepper("Block for \(minutes) minutes", value: $minutes, in: 15...1380, step: 15)
+        }
         Picker("Repeat", selection: $frequency) {
             ForEach(Frequency.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
         }.pickerStyle(.segmented)
@@ -223,7 +231,13 @@ struct Home: View {
             Stepper("Over \(days) calendar days", value: $days, in: 2...14)
         }
         if let last = windows.last {
-            Fact("\(windows.count) scheduled", "Ends " + last.end.formatted(date: .abbreviated, time: .shortened))
+            DisclosureGroup("Review \(windows.count) scheduled intervals") {
+                ForEach(windows, id: \.start) { window in
+                    Fact(window.start.formatted(date: .abbreviated, time: .shortened),
+                         window.end.formatted(date: .abbreviated, time: .shortened))
+                }
+            }
+            Fact("Ends", last.end.formatted(date: .abbreviated, time: .shortened))
         } else {
             Text("Choose a window with enough time before midnight and at least one matching day.")
         }
@@ -236,7 +250,7 @@ struct Home: View {
         Button("Schedule block") {
             let intervals = windows
             run("Couldn’t finish setup. Check status before trying again.") {
-                try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? minutes : nil)
+                try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? allowance : nil)
                 started = true
                 selection = FamilyActivitySelection()
                 go(.status)
@@ -271,6 +285,7 @@ struct Home: View {
             Fact("Unlock requests", String(requests.count))
         }
         if snapshot?.status.account != nil {
+            Button("Proposals (\(snapshot?.proposals?.count ?? 0))") { go(.inbox) }.underline()
             Button("Devices, apps and rules") { go(.devices) }.underline()
         }
         if !occupied && (snapshot?.status.account == nil || snapshot?.status.removed == true) {
@@ -327,6 +342,9 @@ struct Home: View {
                 VStack(alignment: .leading) {
                     Fact(client.kind.capitalized, client.name)
                     if let access = client.access { Text(access).foregroundStyle(Color.soft) }
+                    if let expiry = client.expiresAt {
+                        Text("Expires \(Date(timeIntervalSince1970: Double(expiry) / 1000), style: .date)")
+                    }
                     if client.canRemove && !client.thisDevice {
                         Button("Remove access", role: .destructive) { removing = client }
                     }
@@ -343,7 +361,15 @@ struct Home: View {
             } message: { client in Text("\(client.name) will lose access to this account.") }
         Text("Only selections scheduled on this iPhone are enforced here.")
         ForEach(snapshot?.otherRules ?? [], id: \.id) { rule in
-            Fact(rule.draft.name, rule.inForce ? "In force" : "Inactive")
+            VStack(alignment: .leading) {
+                Fact(rule.draft.name, rule.unreadable ? "Unsupported" : rule.lifted ? "Temporarily open" : rule.inForce ? "In force" : "Inactive")
+                if let progress = rule.progress, progress.limit > 0 {
+                    ProgressView(value: min(progress.value, progress.limit), total: progress.limit)
+                }
+                ForEach(rule.contributions, id: \.deviceId) { part in
+                    Fact(part.deviceName, Duration.seconds(Int(part.seconds)).formatted(.units(allowed: [.hours, .minutes, .seconds])))
+                }
+            }
         }
     }
 

@@ -93,18 +93,22 @@ enum LocalStore {
         try JSONEncoder().encode(blocks).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    // Slot numbers are reused, activity names never are. A delayed threshold
+    // must not consume the allowance of another day, even for the same apps.
+    static func markReached(_ activity: DeviceActivityName, in blocks: inout [Block]) -> Bool {
+        guard let i = blocks.firstIndex(where: { $0.activity == activity }),
+              blocks[i].allowance != nil, !blocks[i].reached else { return false }
+        blocks[i].reached = true
+        return true
+    }
+
     static func reconcile(callback: DeviceActivityName? = nil, reached: Bool = false,
                           refresh: ((Data) throws -> Data)? = nil) throws -> [Block] {
         try locked { file, current in
             var blocks = current
             var changed = false
+            if reached, let callback { changed = markReached(callback, in: &blocks) }
             for i in blocks.indices where callback == nil || callback == blocks[i].activity {
-                if reached && blocks[i].allowance != nil {
-                    blocks[i].reached = true
-                    // Even a failed disk write must leave the shield in place.
-                    blocks[i].apply()
-                    changed = true
-                }
                 if let refresh {
                     let plan = try refresh(blocks[i].plan)
                     if plan != blocks[i].plan {

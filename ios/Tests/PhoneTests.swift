@@ -1,3 +1,5 @@
+import DeviceActivity
+import FamilyControls
 import XCTest
 @testable import Killjoy
 
@@ -65,5 +67,39 @@ extension PhoneTests {
         let window = try node.prepareUsageWindow(start: start, end: start + 90_000_000)
         XCTAssertThrowsError(try node.commitSelection(plan: window))
         XCTAssertTrue(node.rules(at: start).isEmpty)
+    }
+}
+
+extension PhoneTests {
+    func testGrantsAreScopedAndExpireFromNodeTime() throws {
+        let noRights = AccessDraft().choice(now: 100)
+        XCTAssertTrue(noRights.read.isEmpty)
+        XCTAssertFalse(noRights.addAllow || noRights.addBlock || noRights.retire)
+        XCTAssertEqual(noRights.expiresAt, 2_592_000_100)
+        let coach = AccessDraft(read: ["summary", "rules"], addBlock: true).choice(now: 100)
+        XCTAssertEqual(coach.blockMaxRetireMs, 86_400_000)
+        XCTAssertEqual(coach.read, ["rules", "summary"])
+        XCTAssertFalse(coach.addAllow || coach.retire)
+        XCTAssertFalse(try describeGrant(kind: "agent", grant: coach).isEmpty)
+    }
+}
+
+extension PhoneTests {
+    func testDelayedThresholdCannotConsumeAnotherDaysAllowance() throws {
+        let now = Date()
+        func block(_ name: String, _ slot: Int, _ minutes: Int?) -> Block {
+            Block(name: name, start: now, end: now.addingTimeInterval(3600), slot: slot,
+                  selection: FamilyActivitySelection(), allowance: minutes, plan: Data())
+        }
+        var blocks = [block("today", 0, 15), block("tomorrow", 1, 15), block("fixed", 2, nil)]
+        XCTAssertFalse(LocalStore.markReached(DeviceActivityName("yesterday"), in: &blocks))
+        XCTAssertFalse(LocalStore.markReached(DeviceActivityName("fixed"), in: &blocks))
+        XCTAssertTrue(LocalStore.markReached(DeviceActivityName("today"), in: &blocks))
+        XCTAssertFalse(LocalStore.markReached(DeviceActivityName("today"), in: &blocks))
+        let saved = try JSONEncoder().encode(blocks)
+        let restored = try JSONDecoder().decode([Block].self, from: saved)
+        XCTAssertEqual(restored.map(\.reached), [true, false, false])
+        XCTAssertTrue(restored[2].events.isEmpty)
+        XCTAssertNotNil(restored[0].events[Block.limit])
     }
 }

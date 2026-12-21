@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-21
+
+- **[iPhone](../ios/README.md)** now schedules overlapping blocks and local usage limits for apps, categories and websites. Daily and weekday series cover up to 14 calendar days with 18 simultaneous registrations. A sandboxed extension displays seven days of usage. Account creation, sign-in, pairing approvals, app and agent grants, revocation, proposals, rule progress and unlock decisions use the Rust node. Local Screen Time usage does not feed shared budgets. Indefinite recurrence, local exits, enforcement of other devices’ rules and continuous sync remain open. Physical enforcement, signing and TestFlight are unverified.
+
 ## 2026-12-20
 
 - **Desktop beta distribution**. [Release](releases.md#windows-and-linux-beta) can build and publish Windows Setup, AppImage, Debian and RPM packages for x64. The website generates download redirects and update feeds from the published manifest. The [desktop app](desktop.md) downloads updates in the background and asks before installing. These builds are unsigned. The first release still needs a live upgrade test when a second version is available.
