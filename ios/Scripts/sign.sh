@@ -42,6 +42,9 @@ install_profile() {
   if [[ "$target" == Killjoy || "$target" == Monitor ]]; then
     read_field Entitlements:com.apple.security.application-groups | grep -Fq 'group.day.killjoy.ios'
   fi
+  if [[ "$target" == Killjoy ]]; then
+    read_field Entitlements:com.apple.developer.nfc.readersession.formats | grep -Eq '^[[:space:]]*TAG[[:space:]]*$'
+  fi
   uuid=$(read_field UUID)
   cp "$work/profile" "$profiles/$uuid.mobileprovision"
   echo "$profiles/$uuid.mobileprovision" >> "$work/installed"
@@ -63,6 +66,10 @@ for product in "$app" "$app"/PlugIns/{Monitor,Shield,Close,Report}.appex; do
   codesign --verify --strict "$product"
   codesign -d --entitlements - --xml "$product" > "$work/signed.plist"
   [[ $(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.family-controls' "$work/signed.plist") == true ]]
+  if [[ "$product" == "$app" ]]; then
+    /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.nfc.readersession.formats' "$work/signed.plist" |
+      grep -Eq '^[[:space:]]*TAG[[:space:]]*$'
+  fi
 done
 xcodebuild -exportArchive -archivePath "$archive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$options"
 test -s "$RUNNER_TEMP/export/Killjoy.ipa"
