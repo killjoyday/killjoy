@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 struct Plan {
-    reference: String,
+    reference: Option<String>,
     start: i64,
     end: i64,
     anchor: i64,
@@ -50,25 +50,46 @@ pub fn selection_phase(plan: Vec<u8>) -> SelectionPhase {
 impl Device {
     /// Prepare before registering the monitor. Times come from the phone's picker.
     pub fn prepare_selection(&self, start: i64, end: i64) -> Result<Vec<u8>, DeviceError> {
+        self.selection_interval(start, end, false)
+    }
+
+    /// Screen Time measures usage privately. A daily window must never be
+    /// published as if the entire day were an unconditional block.
+    pub fn prepare_usage_window(&self, start: i64, end: i64) -> Result<Vec<u8>, DeviceError> {
+        self.selection_interval(start, end, true)
+    }
+}
+
+impl Device {
+    fn selection_interval(
+        &self,
+        start: i64,
+        end: i64,
+        usage: bool,
+    ) -> Result<Vec<u8>, DeviceError> {
         let status = self.runtime.block_on(self.node.status())?;
         let clocks = self.clocks();
         let plan = Plan {
-            reference: new_rule_id().to_string(),
+            reference: (!usage).then(|| new_rule_id().to_string()),
             start: clocks.node(start),
             end: clocks.node(end),
             anchor: status.now.0,
             uptime: SystemClock::new().monotonic_ms(),
         };
-        if !(15 * 60_000..=23 * 3_600_000).contains(&end.saturating_sub(start))
+        let hours = if usage { 25 } else { 23 };
+        if !(15 * 60_000..=hours * 3_600_000).contains(&end.saturating_sub(start))
             || plan.start < status.now.0.saturating_sub(60_000)
         {
-            return Err(DeviceError::Invalid(
-                "Choose a future interval of 15 minutes to 23 hours.".into(),
-            ));
+            return Err(DeviceError::Invalid(format!(
+                "Choose a future interval of 15 minutes to {hours} hours."
+            )));
         }
         serde_json::to_vec(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))
     }
+}
 
+#[uniffi::export]
+impl Device {
     /// Refresh after a reboot or a relay clock correction. No device identity,
     /// account secrets or other rules need to be shared with the monitor.
     pub fn refresh_selection(&self, plan: Vec<u8>) -> Result<Vec<u8>, DeviceError> {
@@ -97,7 +118,9 @@ impl Device {
             kind: RuleKind::Block,
             target: Target::Any(vec![Matcher::Local {
                 device: status.device,
-                token: plan.reference,
+                token: plan
+                    .reference
+                    .ok_or_else(|| DeviceError::Invalid("Usage windows stay local".into()))?,
             }]),
             when: Condition::Between {
                 from: TimeMs(plan.start),
@@ -123,7 +146,7 @@ impl Device {
 #[test]
 fn monitor_uses_elapsed_time_and_holds_on_lost_anchor() {
     let plan = Plan {
-        reference: String::new(),
+        reference: None,
         start: 20,
         end: 30,
         anchor: 10,

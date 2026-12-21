@@ -10,4 +10,9 @@ final class Handler: DeviceActivityMonitor {
         super.intervalDidEnd(for: activity)
         _ = try? LocalStore.reconcile(callback: activity)
     }
+
+    override func eventDidReachThreshold(_ event: DeviceActivityEvent.Name, activity: DeviceActivityName) {
+        super.eventDidReachThreshold(event, activity: activity)
+        if event == Block.limit { _ = try? LocalStore.reconcile(callback: activity, reached: true) }
+    }
 }

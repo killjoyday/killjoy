@@ -2086,6 +2086,10 @@ fn places_and_context_observations_enforce_and_update_views() {
 fn local_selection_is_scoped_and_expires_offline() {
     let (device, clock, _) = open("ios-selection");
     assert!(device.prepare_selection(NOON, NOON + MINUTE).is_err());
+    assert!(device.prepare_selection(NOON, NOON + 24 * HOUR).is_err());
+    let window = device.prepare_usage_window(NOON, NOON + 25 * HOUR).unwrap();
+    assert!(device.commit_selection(window).is_err());
+    assert!(device.prepare_usage_window(NOON, NOON + 26 * HOUR).is_err());
     let plan = device
         .prepare_selection(NOON + MINUTE, NOON + HOUR)
         .unwrap();

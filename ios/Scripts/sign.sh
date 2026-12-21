@@ -52,13 +52,14 @@ install_profile Killjoy day.killjoy.ios "$APP_PROFILE"
 install_profile Monitor day.killjoy.ios.Monitor "$MONITOR_PROFILE"
 install_profile Shield day.killjoy.ios.Shield "$SHIELD_PROFILE"
 install_profile Close day.killjoy.ios.Close "$CLOSE_PROFILE"
+install_profile Report day.killjoy.ios.Report "$REPORT_PROFILE"
 archive="$work/Killjoy.xcarchive"
 xcodebuild -project ios/Killjoy.xcodeproj -scheme Killjoy -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' DEVELOPMENT_TEAM="$TEAM_ID" \
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "${args[@]}" archive
 app="$archive/Products/Applications/Killjoy.app"
-for product in "$app" "$app"/PlugIns/{Monitor,Shield,Close}.appex; do
+for product in "$app" "$app"/PlugIns/{Monitor,Shield,Close,Report}.appex; do
   codesign --verify --strict "$product"
   codesign -d --entitlements - --xml "$product" > "$work/signed.plist"
   [[ $(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.family-controls' "$work/signed.plist") == true ]]

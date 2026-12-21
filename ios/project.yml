@@ -51,6 +51,7 @@ targets:
       - target: Monitor
       - target: Shield
       - target: Close
+      - target: Report
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: day.killjoy.ios
@@ -86,6 +87,25 @@ targets:
     templateAttributes:
       point: com.apple.ManagedSettings.shield-action-service
     sources: [Close]
+  Report:
+    type: app-extension
+    platform: iOS
+    sources: [Report]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: day.killjoy.ios.Report
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: Shield.entitlements
+        SKIP_INSTALL: YES
+        PROVISIONING_PROFILE_SPECIFIER: $(PROFILE_Report)
+    info:
+      path: Generated/Report.plist
+      properties:
+        CFBundleDisplayName: Killjoy Usage
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.deviceactivityui.report-extension
   KilljoyTests:
     type: bundle.unit-test
     platform: iOS

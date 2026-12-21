@@ -47,6 +47,7 @@ jobs:
           MONITOR_PROFILE: ${{ secrets.IOS_MONITOR_PROFILE }}
           SHIELD_PROFILE: ${{ secrets.IOS_SHIELD_PROFILE }}
           CLOSE_PROFILE: ${{ secrets.IOS_CLOSE_PROFILE }}
+          REPORT_PROFILE: ${{ secrets.IOS_REPORT_PROFILE }}
         run: ios/Scripts/sign.sh
       - name: Upload only to App Store Connect for processing
         if: inputs.destination == 'testflight'

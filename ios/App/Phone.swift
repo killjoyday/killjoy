@@ -30,9 +30,12 @@ extension Date {
 struct Snapshot {
     let status: DeviceStatus
     let pairing: PairingStateView
-    let block: Block?
-    let monitored: Bool
-    let otherRules: Int
+    let blocks: [Block]
+    let missing: Set<String>
+    let otherRules: [RuleView]
+    let clients: [DeviceInfoView]?
+    let link: AccountLinkStateView
+    var monitored: Bool { !blocks.isEmpty && missing.isEmpty }
 
     var sync: String {
         if status.removed { return "Removed from account" }
@@ -85,15 +88,36 @@ actor Phone {
         let status = try core.status()
         if status.zone != TimeZone.current.identifier { core.setZone(zone: TimeZone.current.identifier) }
         #if targetEnvironment(simulator)
-        let block: Block? = nil
-        let monitored = false
+        let blocks: [Block] = []
+        let missing = Set<String>()
         #else
-        let block = try LocalStore.reconcile(refresh: core.refreshSelection(plan:))
-        let monitored = block.map { DeviceActivityCenter().activities.contains($0.activity) } ?? false
+        let blocks = try LocalStore.reconcile(refresh: core.refreshSelection(plan:))
+        let activities = Set(DeviceActivityCenter().activities)
+        let missing = Set(blocks.filter { $0.phase != .ended && !activities.contains($0.activity) }.map(\.name))
         #endif
-        let others = core.rules(at: Date().milliseconds).filter { $0.id != block?.ruleID }
-        return Snapshot(status: status, pairing: try core.pairingState(), block: block,
-                        monitored: monitored, otherRules: others.count)
+        let ids = Set(blocks.compactMap(\.ruleID))
+        let others = core.rules(at: Date().milliseconds).filter { !ids.contains($0.id) }
+        return Snapshot(status: status, pairing: try core.pairingState(),
+                        blocks: blocks.filter { $0.phase != .ended }.sorted { $0.start < $1.start },
+                        missing: missing, otherRules: others,
+                        clients: status.account == nil ? nil : (try? core.devices()),
+                        link: try core.accountLinkState())
+    }
+
+    func link(create: Bool) throws {
+        let core = try node()
+        if create {
+            _ = try core.startAccountCreate(accountsUrl: nil, deviceName: "iPhone", returnTo: nil)
+        } else {
+            _ = try core.startAccountSignIn(accountsUrl: nil, deviceName: "iPhone", returnTo: nil)
+        }
+    }
+
+    func cancelLink() throws { _ = try node().cancelAccountLink() }
+
+    func remove(_ client: DeviceInfoView) throws {
+        guard client.canRemove && !client.thisDevice else { throw LocalStore.Failure.unavailable }
+        _ = try node().revokeDevice(deviceId: client.id)
     }
 
     func pair() throws {
@@ -104,35 +128,63 @@ actor Phone {
         _ = try node().cancelPairing()
     }
 
-    func schedule(apps: Set<ApplicationToken>, start: Date, end: Date) throws {
-        guard (1...50).contains(apps.count) else { throw LocalStore.Failure.empty }
+    func schedule(selection: FamilyActivitySelection, windows: [DateInterval], allowance: Int?) throws {
+        guard selection.valid, !windows.isEmpty else { throw LocalStore.Failure.empty }
         let core = try node()
         if case .waiting = try core.pairingState() { throw LocalStore.Failure.occupied }
-        let plan = try core.prepareSelection(start: start.milliseconds, end: end.milliseconds)
-        var block = Block(name: UUID().uuidString, start: start, end: end, apps: apps, plan: plan)
+        if case .waiting = try core.accountLinkState() { throw LocalStore.Failure.occupied }
         let center = DeviceActivityCenter()
-        try LocalStore.locked { file, previous in
-            guard previous == nil || previous?.phase == .ended else { throw LocalStore.Failure.occupied }
-            try LocalStore.save(block, at: file)
+        let existing = try LocalStore.reconcile(refresh: core.refreshSelection(plan:))
+        let current = existing.filter { $0.phase != .ended }
+        let free = (0..<LocalStore.capacity).filter { slot in !current.contains { $0.slot == slot } }
+        guard free.count >= windows.count else { throw LocalStore.Failure.occupied }
+        let additions = try zip(free, windows).map { slot, window in
+            let start = window.start.milliseconds
+            let end = window.end.milliseconds
+            let plan = try allowance == nil ? core.prepareSelection(start: start, end: end)
+                                            : core.prepareUsageWindow(start: start, end: end)
+            return Block(name: UUID().uuidString, start: window.start, end: window.end, slot: slot,
+                         selection: selection, allowance: allowance, plan: plan)
+        }
+        let expired = existing.filter { $0.phase == .ended }.map(\.activity)
+        if !expired.isEmpty { center.stopMonitoring(expired) }
+        try LocalStore.locked { file, latest in
+            guard latest.map(\.name) == existing.map(\.name) else { throw LocalStore.Failure.occupied }
+            let retained = latest.filter { block in current.contains { $0.name == block.name } }
+            try LocalStore.save(retained + additions, at: file)
             do {
-                try center.startMonitoring(block.activity, during: block.schedule)
+                for block in additions { try register(block, center) }
             } catch {
-                try FileManager.default.removeItem(at: file)
+                center.stopMonitoring(additions.map(\.activity))
+                try LocalStore.save(retained, at: file)
                 throw error
             }
         }
-        // From registration onward preserve the local block even if the node
-        // cannot write. The status screen distinguishes this partial failure.
-        block.ruleID = try core.commitSelection(plan: plan)
-        try LocalStore.locked { file, current in
-            guard current?.name == block.name else { throw LocalStore.Failure.occupied }
-            try LocalStore.save(block, at: file)
-        }
         _ = try LocalStore.reconcile()
+        // Merge IDs into the latest state so a concurrent threshold is never lost.
+        if allowance == nil {
+            for block in additions {
+                let id = try core.commitSelection(plan: block.plan)
+                try LocalStore.locked { file, latest in
+                    var updated = latest
+                    guard let index = updated.firstIndex(where: { $0.name == block.name })
+                    else { throw LocalStore.Failure.unavailable }
+                    updated[index].ruleID = id
+                    try LocalStore.save(updated, at: file)
+                }
+            }
+        }
+    }
+
+    private func register(_ block: Block, _ center: DeviceActivityCenter) throws {
+        try center.startMonitoring(block.activity, during: block.schedule, events: block.events)
     }
 
     func restoreMonitor() throws {
-        guard let block = try LocalStore.reconcile(), block.phase != .ended else { return }
-        try DeviceActivityCenter().startMonitoring(block.activity, during: block.schedule)
+        let center = DeviceActivityCenter()
+        let registered = Set(center.activities)
+        for block in try LocalStore.reconcile() where block.phase != .ended && !registered.contains(block.activity) {
+            try register(block, center)
+        }
     }
 }

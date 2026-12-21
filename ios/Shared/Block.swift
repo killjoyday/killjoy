@@ -7,12 +7,45 @@ struct Block: Codable {
     let name: String
     let start: Date
     let end: Date
-    let apps: Set<ApplicationToken>
+    let slot: Int
+    let selection: FamilyActivitySelection
+    let allowance: Int?
+    var reached = false
     var plan: Data
     var ruleID: String?
 
     var activity: DeviceActivityName { DeviceActivityName(name) }
     var phase: SelectionPhase { selectionPhase(plan: plan) }
+
+    static let limit = DeviceActivityEvent.Name("limit")
+    var events: [DeviceActivityEvent.Name: DeviceActivityEvent] {
+        guard let allowance else { return [:] }
+        return [Self.limit: DeviceActivityEvent(applications: selection.applicationTokens,
+                                                categories: selection.categoryTokens,
+                                                webDomains: selection.webDomainTokens,
+                                                threshold: DateComponents(minute: allowance))]
+    }
+
+    // Reuse a bounded pool of stores. Each registration has a fresh callback ID.
+    func apply() {
+        let store = ManagedSettingsStore(named: .init("block-\(slot)"))
+        switch phase {
+        case .ended:
+            store.clearAllSettings()
+        case .upcoming:
+            return
+        case .active where allowance != nil && !reached:
+            return
+        case .active, .uncertain:
+            let categories = selection.categoryTokens
+            if !selection.applicationTokens.isEmpty { store.shield.applications = selection.applicationTokens }
+            if !selection.webDomainTokens.isEmpty { store.shield.webDomains = selection.webDomainTokens }
+            if !categories.isEmpty {
+                store.shield.applicationCategories = .specific(categories)
+                store.shield.webDomainCategories = .specific(categories)
+            }
+        }
+    }
 
     var schedule: DeviceActivitySchedule {
         var calendar = Calendar(identifier: .gregorian)
@@ -30,10 +63,10 @@ struct Block: Codable {
 // earlier schedule must never clear a newer one. Missing data leaves shields alone.
 enum LocalStore {
     static let group = "group.day.killjoy.ios"
-    static let settings = ManagedSettingsStore(named: .init("selected"))
+    static let capacity = 18
     enum Failure: Error { case unavailable, occupied, empty }
 
-    static func locked<T>(_ work: (URL, Block?) throws -> T) throws -> T {
+    static func locked<T>(_ work: (URL, [Block]) throws -> T) throws -> T {
         let files = FileManager.default
         guard var folder = files.containerURL(forSecurityApplicationGroupIdentifier: group)
         else { throw Failure.unavailable }
@@ -49,36 +82,45 @@ enum LocalStore {
         guard flock(fd, LOCK_EX) == 0 else { throw Failure.unavailable }
         let file = folder.appendingPathComponent("block")
         let existing = files.fileExists(atPath: file.path)
-            ? try JSONDecoder().decode(Block.self, from: Data(contentsOf: file)) : nil
+            ? try JSONDecoder().decode([Block].self, from: Data(contentsOf: file)) : []
+        guard Set(existing.map(\.slot)).count == existing.count,
+              existing.allSatisfy({ (0..<capacity).contains($0.slot) && $0.selection.valid })
+        else { throw Failure.unavailable }
         return try work(file, existing)
     }
 
-    static func save(_ block: Block, at file: URL) throws {
-        guard !block.apps.isEmpty else { throw Failure.empty }
-        try JSONEncoder().encode(block).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    static func save(_ blocks: [Block], at file: URL) throws {
+        try JSONEncoder().encode(blocks).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    static func reconcile(callback: DeviceActivityName? = nil,
-                          refresh: ((Data) throws -> Data)? = nil) throws -> Block? {
+    static func reconcile(callback: DeviceActivityName? = nil, reached: Bool = false,
+                          refresh: ((Data) throws -> Data)? = nil) throws -> [Block] {
         try locked { file, current in
-            guard var block = current, callback == nil || callback == block.activity else { return current }
-            guard !block.apps.isEmpty else { throw Failure.empty }
-            if let refresh {
-                let updated = try refresh(block.plan)
-                if updated != block.plan {
-                    block.plan = updated
-                    try save(block, at: file)
+            var blocks = current
+            var changed = false
+            for i in blocks.indices where callback == nil || callback == blocks[i].activity {
+                if reached && blocks[i].allowance != nil {
+                    blocks[i].reached = true
+                    // Even a failed disk write must leave the shield in place.
+                    blocks[i].apply()
+                    changed = true
                 }
+                if let refresh {
+                    let plan = try refresh(blocks[i].plan)
+                    if plan != blocks[i].plan {
+                        blocks[i].plan = plan
+                        changed = true
+                    }
+                }
+                blocks[i].apply()
             }
-            switch block.phase {
-            case .active, .uncertain:
-                if settings.shield.applications != block.apps { settings.shield.applications = block.apps }
-            case .ended:
-                if settings.shield.applications != nil { settings.shield.applications = nil }
-            case .upcoming:
-                break
-            }
-            return block
+            if changed { try save(blocks, at: file) }
+            return blocks
         }
     }
+}
+
+extension FamilyActivitySelection {
+    var count: Int { applicationTokens.count + categoryTokens.count + webDomainTokens.count }
+    var valid: Bool { (1...50).contains(count) }
 }

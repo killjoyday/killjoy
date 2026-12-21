@@ -8,7 +8,7 @@ struct KilljoyApp: App {
     var body: some Scene { WindowGroup { Home() } }
 }
 
-private enum Page { case welcome, pairing, rule, status, diagnostics }
+private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage }
 
 struct Home: View {
     @Environment(\.scenePhase) private var scene
@@ -26,8 +26,53 @@ struct Home: View {
     @State private var minutes = 30
     @State private var showReport = false
 
-    private var block: Block? { snapshot?.block }
-    private var occupied: Bool { block.map { $0.phase != .ended } ?? false }
+    @State private var frequency = Frequency.once
+    @State private var days = 7
+    @State private var limit = false
+    @State private var removing: DeviceInfoView?
+    private var occupied: Bool { snapshot?.blocks.isEmpty == false }
+    private var linking: Bool {
+        if case .waiting = snapshot?.link { return true }
+        return false
+    }
+    private var pairingPending: Bool {
+        if case .waiting = snapshot?.pairing { return true }
+        return false
+    }
+    private var windows: [DateInterval] {
+        (try? frequency.windows(start: start, minutes: minutes, days: days, dailyLimit: limit)) ?? []
+    }
+    private var available: Int { LocalStore.capacity - (snapshot?.blocks.count ?? 0) }
+    var body: some Scene { WindowGroup { Home() } }
+}
+
+private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage }
+
+struct Home: View {
+    @Environment(\.scenePhase) private var scene
+    @AppStorage("started") private var started = false
+    @State private var phone = Phone()
+    @State private var snapshot: Snapshot?
+    @State private var page: Page = .welcome
+    @State private var approved = false
+    @State private var busy = false
+    @State private var message: String?
+    @State private var picker = false
+    @State private var selection = FamilyActivitySelection()
+    @State private var draft = FamilyActivitySelection()
+    @State private var start = Date().addingTimeInterval(300)
+    @State private var minutes = 30
+    @State private var showReport = false
+
+    @State private var frequency = Frequency.once
+    @State private var days = 7
+    @State private var limit = false
+    @State private var removing: DeviceInfoView?
+    private var occupied: Bool { snapshot?.blocks.isEmpty == false }
+    private var linking: Bool {
+        if case .waiting = snapshot?.link { return true }
+        return false
+    }
     private var pairingPending: Bool {
         if case .waiting = snapshot?.pairing { return true }
         return false
@@ -43,7 +88,7 @@ struct Home: View {
                     Text("killjoy").font(.brand(31, bold: true)).tracking(-1.1)
                     Spacer()
                     if busy { ProgressView() }
-                    if page != .welcome && page != .status && !(page == .pairing && pairingPending) {
+                    if page != .welcome && page != .status && !pairingPending && !linking {
                         Button("Back") { go(started ? .status : .welcome) }.underline()
                     }
                 }.padding(.bottom, 25)
@@ -56,6 +101,9 @@ struct Home: View {
                 case .rule: rule
                 case .status: status
                 case .diagnostics: diagnostics
+                case .account: account
+                case .devices: devices
+                case .usage: usage
                 }
             }.padding(24).disabled(busy)
         }
@@ -64,11 +112,11 @@ struct Home: View {
         .familyActivityPicker(isPresented: $picker, selection: $draft)
         .onChange(of: picker) { _, showing in
             if !showing {
-                if draft.categoryTokens.isEmpty && draft.webDomainTokens.isEmpty && draft.applicationTokens.count <= 50 {
+                if draft.count <= 50 {
                     selection = draft
                     message = nil
                 } else {
-                    message = "Choose up to 50 individual apps. Categories and websites aren’t supported."
+                    message = "Choose up to 50 apps, categories or websites in total."
                 }
             }
         }
@@ -76,13 +124,14 @@ struct Home: View {
             if started { page = .status }
             await refresh()
             if occupied { started = true; page = .status }
-            if case .waiting = snapshot?.pairing { page = .pairing }
+            if pairingPending { page = .pairing }
+            if linking { page = .account }
         }
         .task(id: scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
                 if !busy { await refresh() }
-                try? await Task.sleep(for: .seconds(page == .pairing ? 2 : 10))
+                try? await Task.sleep(for: .seconds((page == .pairing || page == .account) ? 2 : 10))
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .rulesChanged)) { _ in
@@ -91,6 +140,13 @@ struct Home: View {
     }
 
     private func go(_ next: Page) {
+        if next == .rule {
+            start = Date().addingTimeInterval(300)
+            minutes = 30
+            frequency = .once
+            days = 7
+            limit = false
+        }
         message = nil
         showReport = false
         page = next
@@ -102,6 +158,10 @@ struct Home: View {
         #endif
         do {
             snapshot = try await phone.refresh()
+            if page == .account, case .done = snapshot?.link {
+                started = true
+                go(.status)
+            }
             if page == .pairing, case .done = snapshot?.pairing {
                 started = true
                 go(.status)
@@ -130,12 +190,13 @@ struct Home: View {
     private var welcome: some View {
         Group {
             title("What should be off limits?")
-            Text("Choose the apps and set a time. They stay blocked until the rule ends, even if you go offline.")
+            Text("Block distractions on a schedule or give yourself a daily allowance.")
             Fact("App choices", "Only on this iPhone")
-            Fact("Usage reports", "None")
-            Text("Already use Killjoy? Pair first. A local block has to finish before you can join an account.")
+            Fact("Usage reports", "On this iPhone")
+            Text("Already use Killjoy? Sign in or pair first. A local block has to finish before you can join an account.")
                 .foregroundStyle(Color.soft)
             Button("Set my first rule") { go(.rule) }.buttonStyle(Primary())
+            Button("Sign in or create an account") { go(.account) }.underline()
             Button("Pair with another device") { go(.pairing) }.underline()
             Button("View status") { go(.status) }.underline()
         }
@@ -176,77 +237,162 @@ struct Home: View {
         #endif
     }
 
-    private var rule: some View {
-        Group {
-            title("Block apps")
-            permission
-            Button {
-                draft = selection
-                picker = true
-            } label: {
-                Fact("Apps", selected == 0 ? "Choose apps ›" : "\(selected) selected ›")
-            }.disabled(!approved)
-            DatePicker("Starts", selection: $start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
-            Stepper("For \(minutes) minutes", value: $minutes, in: 15...180, step: 15)
-            Fact("Ends", end.formatted(date: .abbreviated, time: .shortened))
-            Text("This runs once on this iPhone. You can’t shorten it in Killjoy. Screen Time may apply changes when you next use the phone.")
-                .foregroundStyle(Color.soft)
-            Button("Schedule block") {
-                let from = Calendar.current.dateInterval(of: .minute, for: start)?.start ?? start
-                let until = from.addingTimeInterval(Double(minutes) * 60)
-                run("Couldn’t finish setup. Check status before trying again.") {
-                    try await phone.schedule(apps: selection.applicationTokens, start: from, end: until)
-                    started = true
-                    selection = FamilyActivitySelection()
-                    go(.status)
-                }
-            }.buttonStyle(Primary()).disabled(!approved || selected == 0 || occupied || snapshot == nil || start < Date())
+    @ViewBuilder private var rule: some View {
+        title("Set a rule")
+        permission
+        Picker("Rule", selection: $limit) {
+            Text("Block").tag(false)
+            Text("Daily limit").tag(true)
+        }.pickerStyle(.segmented)
+        Button {
+            draft = selection
+            picker = true
+        } label: {
+            Fact("Apps, categories & sites", selection.count == 0 ? "Choose ›" : "\(selection.count) selected ›")
+        }.disabled(!approved)
+        DatePicker("Starts", selection: $start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+        Stepper(limit ? "Allow \(minutes) minutes" : "Block for \(minutes) minutes",
+                value: $minutes, in: 15...1380, step: 15)
+        Picker("Repeat", selection: $frequency) {
+            ForEach(Frequency.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
+        }.pickerStyle(.segmented)
+        if frequency != .once {
+            Stepper("Over \(days) calendar days", value: $days, in: 2...14)
         }
+        if let last = windows.last {
+            Fact("\(windows.count) scheduled", "Ends " + last.end.formatted(date: .abbreviated, time: .shortened))
+        } else {
+            Text("Choose a window with enough time before midnight and at least one matching day.")
+        }
+        if windows.count > available { Text("Room for \(available) more scheduled intervals.") }
+        if limit {
+            Text("Screen Time counts the selection together from the start time. Once you reach the limit it blocks until midnight. Later days start at midnight. Usage stays here.")
+        }
+        Text("You can’t shorten these commitments in Killjoy. Screen Time may apply changes when you next use the phone.")
+            .foregroundStyle(Color.soft)
+        Button("Schedule block") {
+            let intervals = windows
+            run("Couldn’t finish setup. Check status before trying again.") {
+                try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? minutes : nil)
+                started = true
+                selection = FamilyActivitySelection()
+                go(.status)
+            }
+        }.buttonStyle(Primary()).disabled(!approved || !selection.valid || windows.isEmpty ||
+            windows.count > available || snapshot == nil || start < Date())
     }
 
     @ViewBuilder private var status: some View {
         title("This iPhone")
-        if let block {
-            let active = block.phase == .active
-            Text(phaseLabel(block.phase)).font(.brand(22, bold: true)).padding(.horizontal, 6)
-                .foregroundStyle(active ? Color.night : Color.ink)
-                .background(active ? Color.sun : Color.clear)
-            Fact("Apps", "\(block.apps.count) selected")
-            Fact("Starts", block.start.formatted(date: .abbreviated, time: .shortened))
-            Fact("Ends", block.end.formatted(date: .abbreviated, time: .shortened))
-            if block.ruleID == nil { Text("The block is local. Killjoy couldn’t confirm it was saved to the rule list.") }
-            if occupied && snapshot?.monitored != true {
-                Text("Monitoring is missing. Changes may only apply while Killjoy is open.").foregroundStyle(Color.stop)
+        if !occupied && snapshot != nil { Text("No block scheduled here.") }
+        Button(occupied ? "Add another rule" : "Set a rule") { go(.rule) }
+            .buttonStyle(Primary()).disabled(available == 0)
+        if approved { Button("View usage") { go(.usage) }.underline() }
+        if occupied && !approved { permission }
+        if let snapshot {
+            if !snapshot.missing.isEmpty {
+                Text("Monitoring is missing. Limits may miss usage while monitoring is off.").foregroundStyle(Color.stop)
                 Button("Restore monitoring") {
                     run("Couldn’t restore monitoring. Check Screen Time access.") { try await phone.restoreMonitor() }
                 }.underline().disabled(!approved)
             }
-        } else if snapshot != nil {
-            Text("No block scheduled here.")
+            ForEach(snapshot.blocks, id: \.name) { block in
+                blockRow(block, missing: snapshot.missing.contains(block.name))
+            }
         }
         Fact("Screen Time", approved ? "Approved" : "Unavailable")
         Fact("Sync", snapshot?.sync ?? "Checking…")
         if let snapshot, snapshot.status.outbox > 0 { Fact("Waiting to sync", String(snapshot.status.outbox)) }
-        if let count = snapshot?.otherRules, count > 0 { Fact("Other rules", String(count)) }
-        Text("Only apps picked on this iPhone can be shielded here. Other rules and shared usage limits aren’t enforced on iPhone.")
-            .foregroundStyle(Color.soft)
-        if occupied && !approved { permission }
         if !started { Button("Back to setup") { go(.welcome) }.underline() }
-        if !occupied {
-            Button("Set a rule") {
-                start = Date().addingTimeInterval(300)
-                go(.rule)
-            }.buttonStyle(Primary())
-            if snapshot?.status.account == nil || snapshot?.status.removed == true {
-                Button("Pair with another device") { go(.pairing) }.underline()
-            }
+        if snapshot?.status.account != nil {
+            Button("Devices, apps and rules") { go(.devices) }.underline()
+        }
+        if !occupied && (snapshot?.status.account == nil || snapshot?.status.removed == true) {
+            Button("Sign in or create an account") { go(.account) }.underline()
+            Button("Pair with another device") { go(.pairing) }.underline()
         }
         Button("Diagnostics") { go(.diagnostics) }.underline()
     }
 
+    private func blockRow(_ block: Block, missing: Bool) -> some View {
+        let counting = block.allowance != nil && !block.reached && block.phase == .active
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(missing ? "Monitor missing" : counting && approved ? "Counting usage" : phaseLabel(block.phase))
+                .font(.brand(22, bold: true))
+            if let allowance = block.allowance { Text("\(allowance) min limit · this iPhone only") }
+            Text("\(block.start.formatted(date: .abbreviated, time: .shortened)) – \(block.end.formatted(date: .abbreviated, time: .shortened))")
+            DisclosureGroup("\(block.selection.count) selected") {
+                ForEach(Array(block.selection.applicationTokens), id: \.self) { Label($0) }
+                ForEach(Array(block.selection.categoryTokens), id: \.self) { Label($0) }
+                ForEach(Array(block.selection.webDomainTokens), id: \.self) { Label($0) }
+            }.privacySensitive()
+            if block.allowance == nil && block.ruleID == nil { Text("Local only. Couldn’t confirm the rule was saved.") }
+        }.padding().background(Color.line.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private var account: some View {
+        title("Your account")
+        if case let .waiting(_, url, code, _, expires) = snapshot?.link {
+            Text("Only continue if the browser shows this same code.")
+            Text(code ?? "").font(.brand(34, bold: true)).privacySensitive()
+            if let destination = URL(string: url), destination.scheme == "https", destination.host == "accounts.killjoy.day" {
+                Link("Continue in browser", destination: destination).buttonStyle(Primary())
+            }
+            Text("Expires \(Date(timeIntervalSince1970: Double(expires) / 1000), style: .time)")
+            Button("Cancel") {
+                run("Couldn’t cancel sign-in.") { try await phone.cancelLink() }
+            }
+        } else {
+            if case .failed = snapshot?.link { Text("Sign-in didn’t finish. Try a fresh link.") }
+            Text("Sync encrypted rules with other devices. Screen Time limits and selections stay on this iPhone.")
+            ForEach([false, true], id: \.self) { create in
+                Button(create ? "Create account" : "Sign in") {
+                    run("Couldn’t start sign-in. Check your connection.") { try await phone.link(create: create) }
+                }.buttonStyle(Primary()).disabled(snapshot == nil || occupied)
+            }
+        }
+    }
+
+    @ViewBuilder private var devices: some View {
+        title("Account access")
+        if let clients = snapshot?.clients {
+            ForEach(clients.filter { $0.valid }, id: \.id) { client in
+                VStack(alignment: .leading) {
+                    Fact(client.kind.capitalized, client.name)
+                    if let access = client.access { Text(access).foregroundStyle(Color.soft) }
+                    if client.canRemove && !client.thisDevice {
+                        Button("Remove access", role: .destructive) { removing = client }
+                    }
+                }
+            }
+        } else { Text("Couldn’t read account access.") }
+        Text("Other rules").font(.brand(24, bold: true))
+            .alert("Remove access?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                   presenting: removing) { client in
+                Button("Remove", role: .destructive) {
+                    run("Couldn’t remove access.") { try await phone.remove(client) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { client in Text("\(client.name) will lose access to this account.") }
+        Text("Only selections scheduled on this iPhone are enforced here.")
+        ForEach(snapshot?.otherRules ?? [], id: \.id) { rule in
+            Fact(rule.draft.name, rule.inForce ? "In force" : "Inactive")
+        }
+    }
+
+    @ViewBuilder private var usage: some View {
+        title("Screen Time")
+        Text("Last seven days · stays on this iPhone")
+        if let first = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date())) {
+            DeviceActivityReport(.init("Week"), filter: DeviceActivityFilter(
+                segment: .daily(during: DateInterval(start: first, end: Date()))))
+                .frame(height: 400)
+        }
+    }
+
     private func phaseLabel(_ phase: SelectionPhase) -> String {
         switch phase {
-        case .active: return approved ? "Block in force" : "Block due · access missing"
+        case .active: return approved ? "Block due" : "Block due · access missing"
         case .upcoming: return "Scheduled"
         case .ended: return "Finished"
         case .uncertain: return "Clock uncertain · keeping the block"
