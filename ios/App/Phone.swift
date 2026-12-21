@@ -32,6 +32,7 @@ struct Snapshot {
     let pairing: PairingStateView
     let blocks: [Block]
     let missing: Set<String>
+    let links: [SelectionLink]
     let localRules: [RuleView]
     let otherRules: [RuleView]
     let clients: [DeviceInfoView]?
@@ -105,7 +106,8 @@ actor Phone {
         let others = rules.filter { !ids.contains($0.id) }
         return Snapshot(status: status, pairing: try core.pairingState(),
                         blocks: blocks.filter { $0.phase != .ended }.sorted { $0.start < $1.start },
-                        missing: missing, localRules: rules.filter { ids.contains($0.id) }, otherRules: others,
+                        missing: missing, links: (try? core.linkableSelections()) ?? [],
+                        localRules: rules.filter { ids.contains($0.id) }, otherRules: others,
                         clients: status.account == nil ? nil : (try? core.devices()),
                         proposals: status.account == nil ? nil : (try? core.proposals()),
                         requests: status.account == nil ? nil : (try? core.unlockRequests(status: .open, forMe: true, ruleId: nil)),
@@ -167,7 +169,13 @@ actor Phone {
         _ = try node().cancelPairing()
     }
 
-    func schedule(selection: FamilyActivitySelection, windows: [DateInterval], allowance: Int?, repeating: RepeatWindow?, exit: DraftExit?) throws {
+    func schedule(selection: FamilyActivitySelection, windows: [DateInterval], allowance: Int?, repeating: RepeatWindow?, exit: DraftExit?, bonus: Bonus? = nil, linked: SelectionLink? = nil) throws {
+        if let bonus {
+            guard let allowance, repeating == nil, bonus.selection.valid,
+                  bonus.goal > 0, bonus.minutes > 0, !bonus.earned, !bonus.exhausted,
+                  windows.allSatisfy({ $0.duration > Double(allowance + bonus.minutes) * 60 })
+            else { throw LocalStore.Failure.empty }
+        }
         guard selection.valid, !windows.isEmpty else { throw LocalStore.Failure.empty }
         let core = try node()
         if case .waiting = try core.pairingState() { throw LocalStore.Failure.occupied }
@@ -181,8 +189,16 @@ actor Phone {
             let start = window.start.milliseconds
             let end = window.end.milliseconds
             let plan: Data
-            if let repeating {
-                let schedule = DraftSchedule(days: repeating.weekdays ? [1,2,3,4,5] : [],
+            if let linked {
+                guard let fresh = try core.linkableSelections().first(where: { $0.ruleId == linked.ruleId }),
+                      fresh.zone == linked.zone && fresh.schedule == linked.schedule,
+                      !current.contains(where: { $0.ruleID == linked.ruleId })
+                else { throw LocalStore.Failure.unavailable }
+                plan = fresh.plan
+            } else if let repeating, allowance != nil {
+                plan = try core.repeatingAllowance(first: start, weekdays: repeating.weekdays, zone: repeating.zone)
+            } else if let repeating {
+                let schedule = DraftSchedule(days: repeating.days,
                                              start: UInt16(repeating.start), end: UInt16(repeating.end))
                 plan = try core.prepareRepeatingSelection(first: start, schedule: schedule, zone: repeating.zone)
             } else if allowance != nil {
@@ -191,7 +207,7 @@ actor Phone {
                 plan = try core.prepareSelection(start: start, end: end)
             }
             return Block(name: UUID().uuidString, start: window.start, end: window.end, slot: slot,
-                         selection: selection, allowance: allowance, plan: plan, repeating: repeating)
+                         selection: selection, allowance: allowance, bonus: bonus, plan: plan, ruleID: linked?.ruleId, repeating: repeating, linked: linked != nil)
         }
         let expired = existing.filter { $0.phase == .ended }.flatMap { [$0.activity, $0.relock] }
         if !expired.isEmpty { center.stopMonitoring(expired) }
@@ -209,7 +225,7 @@ actor Phone {
         }
         _ = try LocalStore.reconcile()
         // Merge IDs into the latest state so a concurrent threshold is never lost.
-        if allowance == nil {
+        if allowance == nil && linked == nil {
             for block in additions {
                 let id = try core.commitSelectionWithExit(plan: block.plan, exit: exit)
                 try LocalStore.locked { file, latest in
@@ -222,6 +238,20 @@ actor Phone {
             }
         }
     }
+
+    func retireLocal(_ name: String, cancel: Bool) throws {
+        let now = Date().milliseconds
+        let plan = cancel ? nil : try node().prepareUsageWindow(start: now, end: now + 86_400_000)
+        try LocalStore.locked { file, blocks in
+            guard let i = blocks.firstIndex(where: { $0.name == name && $0.ruleID == nil && $0.repeating != nil })
+            else { throw LocalStore.Failure.unavailable }
+            var updated = blocks
+            updated[i].retirement = plan
+            try LocalStore.save(updated, at: file)
+        }
+    }
+
+    func accountUsage() throws -> DayStats { try node().day(at: Date().milliseconds) }
 
     func retirement(_ id: String, cancel: Bool) throws {
         let core = try node()

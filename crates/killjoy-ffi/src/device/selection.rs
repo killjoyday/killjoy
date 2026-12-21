@@ -51,6 +51,37 @@ impl Plan {
     }
 }
 
+/// A schedule that can run independently in the Screen Time extension.
+#[derive(uniffi::Record)]
+pub struct SelectionLink {
+    pub rule_id: String,
+    pub schedule: DraftSchedule,
+    pub zone: String,
+    pub plan: Vec<u8>,
+}
+
+/// Use the same anchored day as the monitor, including on a DST transition.
+#[uniffi::export]
+pub fn selection_day(plan: Vec<u8>) -> Option<i64> {
+    let p: Plan = serde_json::from_slice(&plan).ok()?;
+    let uptime = SystemClock::new().monotonic_ms();
+    if p.phase(uptime) == SelectionPhase::Uncertain {
+        return None;
+    }
+    let (_, zone) = p.repeat?;
+    let now = TimeMs(p.anchor).plus(uptime - p.uptime);
+    killjoy_engine::day_start(
+        &RuleTime {
+            zone: Zone::Fixed(zone),
+            day_resets: 0,
+        },
+        "UTC",
+        now,
+    )
+    .ok()
+    .map(|t| t.0)
+}
+
 #[uniffi::export]
 pub fn selection_phase(plan: Vec<u8>) -> SelectionPhase {
     serde_json::from_slice::<Plan>(&plan).map_or(SelectionPhase::Uncertain, |p| {
@@ -153,6 +184,92 @@ impl Device {
             zone,
         ));
         serde_json::to_vec(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))
+    }
+
+    /// Unlike a scheduled block, a usage allowance never publishes a rule.
+    pub fn repeating_allowance(
+        &self,
+        first: i64,
+        weekdays: bool,
+        zone: String,
+    ) -> Result<Vec<u8>, DeviceError> {
+        let mut plan: Plan = serde_json::from_slice(
+            &self.prepare_usage_window(first, first.saturating_add(86_400_000))?,
+        )
+        .map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        if zone.parse::<Tz>().is_err() {
+            return Err(DeviceError::Invalid("Unknown time zone".into()));
+        }
+        plan.end = 253_402_300_799_000;
+        plan.repeat = Some((
+            Schedule {
+                days: if weekdays {
+                    vec![1, 2, 3, 4, 5]
+                } else {
+                    vec![]
+                },
+                start: 0,
+                end: 0,
+            },
+            zone,
+        ));
+        serde_json::to_vec(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))
+    }
+
+    /// Never approximate a complex condition by extracting just its schedule.
+    /// The user explicitly chooses the corresponding opaque targets on iPhone.
+    pub fn linkable_selections(&self) -> Result<Vec<SelectionLink>, DeviceError> {
+        let status = self.runtime.block_on(self.node.status())?;
+        let mut links = Vec::new();
+        for state in self.runtime.block_on(self.node.rules())?.rules {
+            let rule = state.rule;
+            if state.retired.is_some()
+                || state.unreadable
+                || state.awaiting_acceptance
+                || rule.subject != status.person
+                || rule.kind != RuleKind::Block
+                || !matches!(rule.action.as_slice(), [Action::Block { .. }])
+                || !matches!(&rule.target, Target::Any(items) if items.iter().all(|m| !matches!(m, Matcher::Local{..})))
+            {
+                continue;
+            }
+            let Condition::Schedule(schedule) = rule.when else {
+                continue;
+            };
+            let zone = match rule.time.zone {
+                Zone::Fixed(zone) => zone,
+                Zone::Device => {
+                    let Some(zone) = status.zone.clone() else {
+                        continue;
+                    };
+                    zone
+                }
+            };
+            let draft = DraftSchedule {
+                days: schedule.days.clone(),
+                start: schedule.start,
+                end: schedule.end,
+            };
+            let duration = (1440 + schedule.end - schedule.start) % 1440;
+            if !(15..=1380).contains(&duration) || zone.parse::<Tz>().is_err() {
+                continue;
+            }
+            let plan = Plan {
+                reference: None,
+                repeat: Some((schedule, zone.clone())),
+                start: status.now.0,
+                end: 253_402_300_799_000,
+                anchor: status.now.0,
+                uptime: SystemClock::new().monotonic_ms(),
+            };
+            links.push(SelectionLink {
+                rule_id: rule.id.to_string(),
+                schedule: draft,
+                zone,
+                plan: serde_json::to_vec(&plan).map_err(|e| DeviceError::Invalid(e.to_string()))?,
+            });
+        }
+        Ok(links)
     }
 
     /// Only a positive retirement record may release an ongoing commitment.
@@ -283,4 +400,23 @@ fn monitor_uses_elapsed_time_and_holds_on_lost_anchor() {
     assert_eq!(plan.phase(110), SelectionPhase::Active);
     assert_eq!(plan.phase(120), SelectionPhase::Ended);
     assert_eq!(selection_phase(vec![]), SelectionPhase::Uncertain);
+}
+
+/// The maximum threshold wins even if callbacks arrive out of order.
+/// Only a positive earning event can extend the ordinary allowance.
+#[uniffi::export]
+pub fn allowance_exhausted(base: bool, earned: bool, maximum: bool) -> bool {
+    maximum || (base && !earned)
+}
+
+#[test]
+fn earned_time_is_bounded_even_when_thresholds_arrive_out_of_order() {
+    assert!(!allowance_exhausted(false, false, false));
+    assert!(allowance_exhausted(true, false, false));
+    assert!(!allowance_exhausted(true, true, false));
+    for base in [true, false] {
+        for earned in [true, false] {
+            assert!(allowance_exhausted(base, earned, true));
+        }
+    }
 }

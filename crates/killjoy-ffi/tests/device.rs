@@ -2158,3 +2158,33 @@ fn iphone_repeating_selection_uses_engine_pass_and_delayed_retirement() {
     wait_until(&device, &clock, NOON + 25 * HOUR);
     assert!(device.retired_selections().unwrap().contains(&id));
 }
+
+#[test]
+fn iphone_only_links_exact_schedules_and_keeps_allowances_private() {
+    let (device, _, _) = open("ios-links");
+    let mut draft = block(&[VIDEO]);
+    draft.schedules.push(DraftSchedule {
+        days: vec![1],
+        start: 700,
+        end: 800,
+    });
+    let id = device.add_rule(draft.clone(), NOON).unwrap();
+    draft.schedules.push(DraftSchedule {
+        days: vec![2],
+        start: 700,
+        end: 800,
+    });
+    device.add_rule(draft, NOON).unwrap();
+    let links = device.linkable_selections().unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].rule_id, id);
+    assert!(device.commit_selection(links[0].plan.clone()).is_err());
+    let plan = device
+        .repeating_allowance(NOON, true, "Etc/UTC".into())
+        .unwrap();
+    assert_eq!(
+        killjoy_ffi::selection_day(plan.clone()),
+        Some(NOON - 12 * HOUR)
+    );
+    assert!(device.commit_selection(plan).is_err());
+}

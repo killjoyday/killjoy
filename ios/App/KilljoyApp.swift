@@ -8,7 +8,7 @@ struct KilljoyApp: App {
     var body: some Scene { WindowGroup { Home() } }
 }
 
-private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage, inbox }
+private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage, inbox, bind }
 
 struct Home: View {
     @Environment(\.scenePhase) private var scene
@@ -20,6 +20,19 @@ struct Home: View {
     @State private var busy = false
     @State private var message: String?
     @State private var picker = false
+    @State private var earning = false
+    @State private var choosingGoal = false
+    @State private var goalSelection = FamilyActivitySelection()
+    @State private var goalMinutes = 20
+    @State private var bonusMinutes = 10
+    private var bonus: Bonus? {
+        guard earning && limit && !ongoing else { return nil }
+        return Bonus(selection: goalSelection, goal: goalMinutes, minutes: bonusMinutes)
+    }
+    private var invalidBonus: Bool {
+        guard let bonus else { return false }
+        return !bonus.selection.valid || windows.contains { $0.duration <= Double(allowance + bonus.minutes + bonus.goal) * 60 }
+    }
     @State private var selection = FamilyActivitySelection()
     @State private var draft = FamilyActivitySelection()
     @State private var start = Date().addingTimeInterval(300)
@@ -33,7 +46,9 @@ struct Home: View {
     @State private var continuous = false
     @State private var options = WayOptions()
     @State private var reader = TagReader()
-    private var ongoing: Bool { continuous && frequency != .once && !limit }
+    @State private var binding: SelectionLink?
+    @State private var totals: DayStats?
+    private var ongoing: Bool { continuous && frequency != .once }
     private var approvers: [DeviceInfoView] {
         (snapshot?.clients ?? []).filter { $0.valid && ($0.kind != "device" || $0.personId != snapshot?.status.personId) }
     }
@@ -42,8 +57,8 @@ struct Home: View {
         guard ongoing, let first = windows.first else { return nil }
         let calendar = Calendar.current
         let minute = calendar.component(.hour, from: first.start) * 60 + calendar.component(.minute, from: first.start)
-        return RepeatWindow(start: minute, end: (minute + minutes) % 1440,
-                            weekdays: frequency == .weekdays, zone: calendar.timeZone.identifier)
+        return RepeatWindow(start: limit ? 0 : minute, end: limit ? 0 : (minute + minutes) % 1440,
+                            days: frequency == .weekdays ? Data([1,2,3,4,5]) : Data(), zone: calendar.timeZone.identifier)
     }
     @State private var removing: DeviceInfoView?
     private var occupied: Bool { snapshot?.blocks.isEmpty == false }
@@ -56,7 +71,13 @@ struct Home: View {
         return false
     }
     private var windows: [DateInterval] {
-        let intervals = (try? frequency.windows(start: start, minutes: limit ? allowance : minutes,
+        var from = start
+        if ongoing && limit {
+            let calendar = Calendar.current
+            guard let tomorrow = calendar.dateInterval(of: .day, for: Date())?.end else { return [] }
+            from = max(tomorrow, calendar.startOfDay(for: start))
+        }
+        let intervals = (try? frequency.windows(start: from, minutes: limit ? allowance : minutes,
                                                  days: ongoing ? 7 : days, dailyLimit: limit)) ?? []
         return ongoing ? Array(intervals.prefix(1)) : intervals
     }
@@ -84,6 +105,7 @@ struct Home: View {
                 case .diagnostics: diagnostics
                 case .account: account
                 case .devices: devices
+                case .bind: bind
                 case .usage: usage
                 case .inbox:
                     title("Proposals")
@@ -97,7 +119,7 @@ struct Home: View {
         .onChange(of: picker) { _, showing in
             if !showing {
                 if draft.count <= 50 {
-                    selection = draft
+                    if choosingGoal { goalSelection = draft } else { selection = draft }
                     message = nil
                 } else {
                     message = "Choose up to 50 apps, categories or websites in total."
@@ -133,6 +155,8 @@ struct Home: View {
             limit = false
             continuous = false
             options = WayOptions()
+            earning = false
+            goalSelection = FamilyActivitySelection()
         }
         message = nil
         showReport = false
@@ -232,12 +256,18 @@ struct Home: View {
             Text("Daily limit").tag(true)
         }.pickerStyle(.segmented)
         Button {
+            choosingGoal = false
             draft = selection
             picker = true
         } label: {
             Fact("Apps, categories & sites", selection.count == 0 ? "Choose ›" : "\(selection.count) selected ›")
         }.disabled(!approved)
-        DatePicker("Starts", selection: $start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+        if ongoing && limit {
+            DatePicker("First full day", selection: $start, in: Date()..., displayedComponents: .date)
+            Text("Counting starts at midnight, no earlier than tomorrow.")
+        } else {
+            DatePicker("Starts", selection: $start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+        }
         if limit {
             Stepper("Allow \(allowance) minutes", value: $allowance, in: 5...1380, step: 5)
         } else {
@@ -247,7 +277,7 @@ struct Home: View {
             ForEach(Frequency.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
         }.pickerStyle(.segmented)
         if frequency != .once {
-            if !limit { Toggle("Repeat until retired", isOn: $continuous) }
+            Toggle("Repeat until retired", isOn: $continuous)
             if !ongoing { Stepper("Over \(days) calendar days", value: $days, in: 2...14) }
         }
         if let schedule = repeatWindow, let first = windows.first {
@@ -268,6 +298,20 @@ struct Home: View {
         if limit {
             Text("Screen Time counts the selection together from the start time. Once you reach the limit it blocks until midnight. Later days start at midnight. Usage stays here.")
         }
+        if limit && !ongoing {
+            Toggle("Earn extra time", isOn: $earning)
+            if earning {
+                Button("Choose earning activities (\(goalSelection.count))") {
+                    choosingGoal = true
+                    draft = goalSelection
+                    picker = true
+                }.disabled(!approved)
+                Stepper("Use for \(goalMinutes) minutes", value: $goalMinutes, in: 5...180, step: 5)
+                Stepper("Earn \(bonusMinutes) extra minutes", value: $bonusMinutes, in: 5...60, step: 5)
+                Text("Once per interval. Choose activities outside the limited group so you can still earn time after it closes.")
+                if invalidBonus { Text("Choose earning activities and leave enough time before midnight.") }
+            }
+        }
         if !limit {
             WaysEditor(options: $options, clients: approvers) {
                 reader.scan { id in
@@ -282,13 +326,13 @@ struct Home: View {
             let intervals = windows
             run("Couldn’t finish setup. Check status before trying again.") {
                 try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? allowance : nil,
-                                         repeating: repeatWindow, exit: way)
+                                         repeating: repeatWindow, exit: way, bonus: bonus)
                 started = true
                 selection = FamilyActivitySelection()
                 go(.status)
             }
         }.buttonStyle(Primary()).disabled(!approved || !selection.valid || windows.isEmpty ||
-            windows.count > available || (!limit && options.way != .none && way == nil) || snapshot == nil || start < Date())
+            invalidBonus || windows.count > available || (!limit && options.way != .none && way == nil) || snapshot == nil || (!(ongoing && limit) && start < Date()))
     }
 
     @ViewBuilder private var status: some View {
@@ -296,7 +340,7 @@ struct Home: View {
         if !occupied && snapshot != nil { Text("No block scheduled here.") }
         Button(occupied ? "Add another rule" : "Set a rule") { go(.rule) }
             .buttonStyle(Primary()).disabled(available == 0)
-        if approved { Button("View usage") { go(.usage) }.underline() }
+        if approved || snapshot?.status.account != nil { Button("View usage") { go(.usage) }.underline() }
         if occupied && !approved { permission }
         if let snapshot {
             if !snapshot.missing.isEmpty {
@@ -328,13 +372,23 @@ struct Home: View {
     }
 
     private func blockRow(_ block: Block, missing: Bool) -> some View {
-        let counting = block.allowance != nil && !block.reached && block.phase == .active
+        let counting = block.allowance != nil && !block.limitReached && block.phase == .active
         return VStack(alignment: .leading, spacing: 10) {
             Text(missing ? "Monitor missing" : block.openNow ? "Temporarily open" : counting && approved ? "Counting usage" : phaseLabel(block.phase))
                 .font(.brand(22, bold: true))
             if let allowance = block.allowance { Text("\(allowance) min limit · this iPhone only") }
+            if let bonus = block.bonus {
+                Text(bonus.exhausted ? "Bonus used" : bonus.earned ? "Earned \(bonus.minutes) min" : "Earn \(bonus.minutes) min with \(bonus.goal) min of activity")
+                DisclosureGroup("Earning activities") {
+                    ForEach(Array(bonus.selection.applicationTokens), id: \.self) { Label($0) }
+                    ForEach(Array(bonus.selection.categoryTokens), id: \.self) { Label($0) }
+                    ForEach(Array(bonus.selection.webDomainTokens), id: \.self) { Label($0) }
+                }.privacySensitive()
+            }
             if let repeatWindow = block.repeating {
-                Text(repeatWindow.weekdays ? "Weekdays" : "Every day")
+                Text(repeatWindow.days.isEmpty ? "Every day" : repeatWindow.weekdays ? "Weekdays" :
+                     repeatWindow.days.map { Calendar.current.shortWeekdaySymbols[Int($0) % 7] }.joined(separator: ", "))
+                if block.linked == true { Text("Linked account schedule") }
                 Text(String(format: "%02d:%02d – %02d:%02d · %@", repeatWindow.start / 60, repeatWindow.start % 60,
                             repeatWindow.end / 60, repeatWindow.end % 60, repeatWindow.zone))
             } else {
@@ -348,6 +402,11 @@ struct Home: View {
                 ForEach(Array(block.selection.categoryTokens), id: \.self) { Label($0) }
                 ForEach(Array(block.selection.webDomainTokens), id: \.self) { Label($0) }
             }.privacySensitive()
+            if block.ruleID == nil && block.repeating != nil {
+                Button(block.retirement == nil ? "Retire after 24 hours" : "Keep rule") {
+                    run("Couldn’t change retirement.") { try await phone.retireLocal(block.name, cancel: block.retirement != nil) }
+                }
+            }
             if block.allowance == nil && block.ruleID == nil { Text("Local only. Couldn’t confirm the rule was saved.") }
         }.padding().background(Color.line.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
     }
@@ -391,7 +450,7 @@ struct Home: View {
                 }
             }
         }
-        if block.repeating != nil {
+        if block.repeating != nil && block.linked != true {
             let pending = rule.retiringAt != nil || rule.retiringPendingSync
             if let date = rule.retiringAt {
                 Text("Retires \(Date(timeIntervalSince1970: Double(date) / 1000).formatted())")
@@ -450,10 +509,17 @@ struct Home: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { client in Text("\(client.name) will lose access to this account.") }
-        Text("Only selections scheduled on this iPhone are enforced here.")
+        Text("Link a supported schedule to apps you pick here. Usage from this iPhone stays separate.")
         ForEach(snapshot?.otherRules ?? [], id: \.id) { rule in
             VStack(alignment: .leading) {
                 Fact(rule.draft.name, rule.unreadable ? "Unsupported" : rule.lifted ? "Temporarily open" : rule.inForce ? "In force" : "Inactive")
+                if let link = snapshot?.links.first(where: { $0.ruleId == rule.id }) {
+                    Button("Link to this iPhone") {
+                        binding = link
+                        selection = FamilyActivitySelection()
+                        go(.bind)
+                    }.disabled(available == 0)
+                }
                 if let progress = rule.progress, progress.limit > 0 {
                     ProgressView(value: min(progress.value, progress.limit), total: progress.limit)
                 }
@@ -464,10 +530,47 @@ struct Home: View {
         }
     }
 
+    @ViewBuilder private var bind: some View {
+        title("Link schedule")
+        permission
+        if let link = binding, let rule = snapshot?.otherRules.first(where: { $0.id == link.ruleId }) {
+            let schedule = RepeatWindow(start: Int(link.schedule.start), end: Int(link.schedule.end),
+                                        days: link.schedule.days, zone: link.zone)
+            Text(rule.draft.name).font(.brand(24, bold: true))
+            Text(String(format: "%02d:%02d – %02d:%02d · %@", schedule.start / 60, schedule.start % 60,
+                        schedule.end / 60, schedule.end % 60, schedule.zone))
+            Text(schedule.days.isEmpty ? "Every day" : schedule.days.map { Calendar.current.shortWeekdaySymbols[Int($0) % 7] }.joined(separator: ", "))
+            Text("This selection follows the schedule in the displayed time zone until the account rule retires. Other allows do not override this shield. Reopen Killjoy to pick up changes.")
+            DisclosureGroup("Account rule") { Text(rule.json).font(.caption.monospaced()) }
+            Button("Choose apps, categories and sites") { choosingGoal = false; draft = selection; picker = true }.disabled(!approved)
+            Button("Link \(selection.count) selected") {
+                run("Couldn’t link this schedule. Check status and try again.") {
+                    try await phone.schedule(selection: selection, windows: [DateInterval(start: Date(), duration: 86400)],
+                                             allowance: nil, repeating: schedule, exit: nil, linked: link)
+                    selection = FamilyActivitySelection()
+                    go(.status)
+                }
+            }.buttonStyle(Primary()).disabled(!approved || !selection.valid)
+        } else { Text("This schedule is no longer available.") }
+    }
+
     @ViewBuilder private var usage: some View {
         title("Screen Time")
+        if snapshot?.status.account != nil {
+            Text("Account today · excludes this iPhone").task { totals = try? await phone.accountUsage() }
+            if let totals {
+                ForEach(totals.devices, id: \.deviceId) { item in
+                    Fact(item.deviceName, Duration.seconds(Int(item.seconds)).formatted(.units(allowed: [.hours, .minutes])))
+                }
+                DisclosureGroup("Apps and sites") {
+                    ForEach(totals.apps, id: \.app) { item in
+                        Fact(item.service ?? item.app, Duration.seconds(Int(item.seconds)).formatted(.units(allowed: [.hours, .minutes])))
+                    }
+                }
+            }
+        }
         Text("Last seven days · stays on this iPhone")
-        if let first = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date())) {
+        if approved, let first = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date())) {
             DeviceActivityReport(.init("Week"), filter: DeviceActivityFilter(
                 segment: .daily(during: DateInterval(start: first, end: Date()))))
                 .frame(height: 400)

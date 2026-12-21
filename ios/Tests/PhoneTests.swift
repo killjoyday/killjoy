@@ -103,3 +103,42 @@ extension PhoneTests {
         XCTAssertNotNil(restored[0].events[Block.limit])
     }
 }
+
+extension PhoneTests {
+    func testOngoingSelectionAndWaysThrough() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let node = try Device.open(dir: directory.path, deviceName: "Test", zone: "Etc/UTC",
+                                   platform: Host(), secrets: nil)
+        let now = Date().milliseconds
+        let schedule = DraftSchedule(days: Data([1,2,3,4,5]), start: 1320, end: 360)
+        let plan = try node.prepareRepeatingSelection(first: now + 60_000, schedule: schedule, zone: "Etc/UTC")
+        var options = WayOptions()
+        options.way = .wait
+        let id = try node.commitSelectionWithExit(plan: plan, exit: options.draft(clients: []))
+        let rule = try XCTUnwrap(node.rules(at: now).first { $0.id == id })
+        XCTAssertEqual(rule.draft.exit?.opensMinutes, 10)
+        XCTAssertEqual(rule.draft.retireDelayMs, 86_400_000)
+        XCTAssertNil(try node.selectionLift(ruleId: id))
+        options.way = .tag
+        XCTAssertNil(options.draft(clients: []))
+        options.way = .approval
+        XCTAssertNil(options.draft(clients: []))
+    }
+
+    func testEarnedBonusHasAnIndependentCeiling() {
+        let now = Date()
+        let bonus = Bonus(selection: FamilyActivitySelection(), goal: 15, minutes: 10)
+        var blocks = [Block(name: "budget", start: now, end: now.addingTimeInterval(3600),
+                            slot: 0, selection: FamilyActivitySelection(), allowance: 20, bonus: bonus, plan: Data())]
+        XCTAssertEqual(blocks[0].events.count, 3)
+        let activity = blocks[0].activity
+        XCTAssertTrue(LocalStore.markReached(activity, in: &blocks))
+        XCTAssertTrue(blocks[0].limitReached)
+        blocks[0].bonus?.earned = true
+        XCTAssertFalse(blocks[0].limitReached)
+        XCTAssertTrue(LocalStore.markReached(activity, event: Block.maximum, in: &blocks))
+        XCTAssertTrue(blocks[0].limitReached)
+    }
+}

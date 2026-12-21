@@ -13,6 +13,6 @@ final class Handler: DeviceActivityMonitor {
 
     override func eventDidReachThreshold(_ event: DeviceActivityEvent.Name, activity: DeviceActivityName) {
         super.eventDidReachThreshold(event, activity: activity)
-        if event == Block.limit { _ = try? LocalStore.reconcile(callback: activity, reached: true) }
+        _ = try? LocalStore.reconcile(callback: activity, event: event)
     }
 }
