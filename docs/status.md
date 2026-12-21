@@ -4,7 +4,7 @@ Updated as work lands. Newest first.
 
 ## 2026-12-21
 
-- **[iPhone](../ios/README.md)** now schedules overlapping blocks and local usage limits for apps, categories and websites. Daily and weekday series cover up to 14 calendar days with 18 simultaneous registrations. A sandboxed extension displays seven days of usage. Account creation, sign-in, pairing approvals, app and agent grants, revocation, proposals, rule progress and unlock decisions use the Rust node. Local Screen Time usage does not feed shared budgets. Indefinite recurrence, local exits, enforcement of other devices’ rules and continuous sync remain open. Physical enforcement, signing and TestFlight are unverified.
+- **[iPhone](../ios/README.md)** now schedules overlapping blocks and local usage limits for apps, categories and websites. Daily and weekday series run for up to 14 calendar days or indefinitely with 24-hour retirement. There are 18 registration slots. Scheduled blocks can offer passes, waits, NFC or approval. Dated allowances can award capped local bonus time. Supported single-schedule account blocks can be linked to local selections. Account creation, sign-in, pairing, grants, revocation, proposals, progress and unlock decisions use the Rust node. The usage screen separates account totals from the sandboxed seven-day Screen Time report. Shared usage accounting from iPhone, continuous sync, in-app section blocking and anti-uninstall remain unavailable. Physical enforcement, NFC, signing and TestFlight are unverified.
 
 ## 2026-12-20
 

@@ -49,7 +49,7 @@
 | `sdk/ts/` | The TypeScript SDK for apps and agents. See [sdk.md](sdk.md). |
 | `packaging/` | Files for packagers, such as the systemd user unit for `killjoyd`. |
 | `plugins/killjoy/` | The plugin that lists the hosted connector in Anthropic's and OpenAI's AI app directories; OpenAI's manifest and MCP file are in `plugins/killjoy-openai/`. See [plugins.md](plugins.md). |
-| `ios/` | SwiftUI iPhone app and Screen Time extensions. Only the app opens the node. The monitor reads a local selection and evaluates its fixed interval through Rust. |
+| `ios/` | SwiftUI iPhone app and Screen Time extensions. Only the app opens the node. The monitor stores opaque selections and threshold flags locally. Rust checks intervals, schedules, daily resets and bounded grants. A separate sandboxed extension renders usage reports. |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `killjoy-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |
 | `tests/` | End-to-end tests across crates and the relay. |
