@@ -1,10 +1,10 @@
 import Foundation
 
 enum Frequency: String, CaseIterable {
-    case once = "Once", daily = "Daily", weekdays = "Weekdays"
+    case once = "Once", daily = "Daily", weekdays = "Weekdays", custom = "Custom"
 
     func windows(start: Date, minutes: Int, days: Int, dailyLimit: Bool,
-                 calendar: Calendar = .current) throws -> [DateInterval] {
+                 chosen: Set<UInt8> = [], calendar: Calendar = .current) throws -> [DateInterval] {
         guard (1...14).contains(days) else { throw LocalStore.Failure.occupied }
         let first = calendar.dateInterval(of: .minute, for: start)?.start ?? start
         var result: [DateInterval] = []
@@ -12,7 +12,9 @@ enum Frequency: String, CaseIterable {
             guard let date = calendar.date(byAdding: .day, value: offset, to: first),
                   let day = calendar.dateInterval(of: .day, for: date)
             else { throw LocalStore.Failure.unavailable }
-            if self == .weekdays && !(2...6).contains(calendar.component(.weekday, from: date)) { continue }
+            let weekday = UInt8((calendar.component(.weekday, from: date) + 5) % 7 + 1)
+            if self == .weekdays && weekday > 5 { continue }
+            if self == .custom && !chosen.contains(weekday) { continue }
             let from = dailyLimit && offset > 0 ? day.start : date
             let end = dailyLimit ? day.end : from.addingTimeInterval(Double(minutes) * 60)
             guard end.timeIntervalSince(from) >= 900,

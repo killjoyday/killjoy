@@ -42,6 +42,7 @@ struct Home: View {
 
     @State private var frequency = Frequency.once
     @State private var days = 7
+    @State private var chosen: Set<UInt8> = []
     @State private var limit = false
     @State private var continuous = false
     @State private var options = WayOptions()
@@ -58,7 +59,7 @@ struct Home: View {
         let calendar = Calendar.current
         let minute = calendar.component(.hour, from: first.start) * 60 + calendar.component(.minute, from: first.start)
         return RepeatWindow(start: limit ? 0 : minute, end: limit ? 0 : (minute + minutes) % 1440,
-                            days: frequency == .weekdays ? Data([1,2,3,4,5]) : Data(), zone: calendar.timeZone.identifier)
+                            days: frequency == .custom ? Data(chosen.sorted()) : frequency == .weekdays ? Data([1,2,3,4,5]) : Data(), zone: calendar.timeZone.identifier)
     }
     @State private var removing: DeviceInfoView?
     private var occupied: Bool { snapshot?.blocks.isEmpty == false }
@@ -78,7 +79,7 @@ struct Home: View {
             from = max(tomorrow, calendar.startOfDay(for: start))
         }
         let intervals = (try? frequency.windows(start: from, minutes: limit ? allowance : minutes,
-                                                 days: ongoing ? 7 : days, dailyLimit: limit)) ?? []
+                                                 days: ongoing ? 7 : days, dailyLimit: limit, chosen: chosen)) ?? []
         return ongoing ? Array(intervals.prefix(1)) : intervals
     }
     private var available: Int { LocalStore.capacity - (snapshot?.blocks.count ?? 0) }
@@ -276,6 +277,16 @@ struct Home: View {
         Picker("Repeat", selection: $frequency) {
             ForEach(Frequency.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
         }.pickerStyle(.segmented)
+        if frequency == .custom {
+            ForEach(1...7, id: \.self) { day in
+                Toggle(Calendar.current.weekdaySymbols[day % 7], isOn: Binding(
+                    get: { chosen.contains(UInt8(day)) },
+                    set: { selected in
+                        if selected { chosen.insert(UInt8(day)) }
+                        else { chosen.remove(UInt8(day)) }
+                    }))
+            }
+        }
         if frequency != .once {
             Toggle("Repeat until retired", isOn: $continuous)
             if !ongoing { Stepper("Over \(days) calendar days", value: $days, in: 2...14) }
@@ -388,9 +399,15 @@ struct Home: View {
             if let repeatWindow = block.repeating {
                 Text(repeatWindow.days.isEmpty ? "Every day" : repeatWindow.weekdays ? "Weekdays" :
                      repeatWindow.days.map { Calendar.current.shortWeekdaySymbols[Int($0) % 7] }.joined(separator: ", "))
-                if block.linked == true { Text("Linked account schedule") }
-                Text(String(format: "%02d:%02d – %02d:%02d · %@", repeatWindow.start / 60, repeatWindow.start % 60,
-                            repeatWindow.end / 60, repeatWindow.end % 60, repeatWindow.zone))
+                if block.linked == true {
+                    Text(snapshot?.localRules.first(where: { $0.id == block.ruleID })?.draft.name ?? "Linked account schedule")
+                }
+                if block.allowance != nil {
+                    Text("Midnight to midnight · \(repeatWindow.zone)")
+                } else {
+                    Text(String(format: "%02d:%02d – %02d:%02d · %@", repeatWindow.start / 60, repeatWindow.start % 60,
+                                repeatWindow.end / 60, repeatWindow.end % 60, repeatWindow.zone))
+                }
             } else {
                 Text("\(block.start.formatted(date: .abbreviated, time: .shortened)) – \(block.end.formatted(date: .abbreviated, time: .shortened))")
             }
@@ -444,6 +461,7 @@ struct Home: View {
                         run("No uses available. Check the rule and sync status.") { try await phone.useExit(rule.id) }
                     }
                 case .earn:
+                    Text("Only activity reported to the account counts here.")
                     Button("Claim earned time") {
                         run("Time hasn’t been earned here.") { try await phone.useExit(rule.id) }
                     }

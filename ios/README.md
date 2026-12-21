@@ -4,7 +4,7 @@ Start standalone, pair by code, or sign in or create an account through the brow
 
 Choose 1–50 apps, categories or websites in total. A fixed block lasts 15 minutes to 23 hours. A usage allowance counts the combined selection from the chosen start until midnight, then from midnight on subsequent days. It does not include time before the first window. Browser coverage depends on Screen Time support. The usage screen shows seven days of Screen Time totals.
 
-Choose once, daily or Monday–Friday. A dated series covers up to 14 calendar days inclusive. Alternatively, select **Repeat until retired** for a single ongoing registration in the displayed time zone. An ongoing daily allowance begins on the first full day, no earlier than tomorrow. There are 18 slots across all selections. Dated occurrences take one each. Each slot has its own shield store so overlapping blocks end independently.
+Choose once, daily, Monday–Friday or any combination of weekdays. A dated series covers up to 14 calendar days inclusive. Alternatively, select **Repeat until retired** for a single ongoing registration in the displayed time zone. An ongoing daily allowance begins on the first full day, no earlier than tomorrow. There are 18 slots across all selections. Dated occurrences take one each. Each slot has its own shield store so overlapping blocks end independently.
 
 ## Ways through and removal
 

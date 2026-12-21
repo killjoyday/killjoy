@@ -190,24 +190,20 @@ impl Device {
     pub fn repeating_allowance(
         &self,
         first: i64,
-        weekdays: bool,
+        days: Vec<u8>,
         zone: String,
     ) -> Result<Vec<u8>, DeviceError> {
         let mut plan: Plan = serde_json::from_slice(
             &self.prepare_usage_window(first, first.saturating_add(86_400_000))?,
         )
         .map_err(|e| DeviceError::Invalid(e.to_string()))?;
-        if zone.parse::<Tz>().is_err() {
-            return Err(DeviceError::Invalid("Unknown time zone".into()));
+        if days.iter().any(|d| !(1..=7).contains(d)) || zone.parse::<Tz>().is_err() {
+            return Err(DeviceError::Invalid("Invalid allowance schedule".into()));
         }
         plan.end = 253_402_300_799_000;
         plan.repeat = Some((
             Schedule {
-                days: if weekdays {
-                    vec![1, 2, 3, 4, 5]
-                } else {
-                    vec![]
-                },
+                days,
                 start: 0,
                 end: 0,
             },

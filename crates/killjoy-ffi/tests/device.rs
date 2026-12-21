@@ -2180,7 +2180,7 @@ fn iphone_only_links_exact_schedules_and_keeps_allowances_private() {
     assert_eq!(links[0].rule_id, id);
     assert!(device.commit_selection(links[0].plan.clone()).is_err());
     let plan = device
-        .repeating_allowance(NOON, true, "Etc/UTC".into())
+        .repeating_allowance(NOON, vec![1, 3, 5], "Etc/UTC".into())
         .unwrap();
     assert_eq!(
         killjoy_ffi::selection_day(plan.clone()),

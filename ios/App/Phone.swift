@@ -196,7 +196,7 @@ actor Phone {
                 else { throw LocalStore.Failure.unavailable }
                 plan = fresh.plan
             } else if let repeating, allowance != nil {
-                plan = try core.repeatingAllowance(first: start, weekdays: repeating.weekdays, zone: repeating.zone)
+                plan = try core.repeatingAllowance(first: start, days: repeating.days, zone: repeating.zone)
             } else if let repeating {
                 let schedule = DraftSchedule(days: repeating.days,
                                              start: UInt16(repeating.start), end: UInt16(repeating.end))

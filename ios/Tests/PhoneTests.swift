@@ -142,3 +142,16 @@ extension PhoneTests {
         XCTAssertTrue(blocks[0].limitReached)
     }
 }
+
+extension PhoneTests {
+    func testCustomDaysUseMondayThroughSunday() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Etc/UTC"))
+        let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 21)))
+        let windows = try Frequency.custom.windows(start: monday, minutes: 30, days: 8,
+            dailyLimit: true, chosen: [1, 7], calendar: calendar)
+        XCTAssertEqual(windows.map { calendar.component(.day, from: $0.start) }, [21, 27, 28])
+        XCTAssertTrue(try Frequency.custom.windows(start: monday, minutes: 30, days: 7,
+            dailyLimit: false, calendar: calendar).isEmpty)
+    }
+}
