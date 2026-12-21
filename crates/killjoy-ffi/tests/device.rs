@@ -2116,3 +2116,45 @@ fn local_selection_is_scoped_and_expires_offline() {
     );
     assert!(!device.rules(NOON + HOUR).iter().any(|r| r.in_force));
 }
+
+#[test]
+fn iphone_repeating_selection_uses_engine_pass_and_delayed_retirement() {
+    let (device, clock, _) = open("ios-repeat");
+    let plan = device
+        .prepare_repeating_selection(
+            NOON,
+            DraftSchedule {
+                days: vec![1, 2, 3, 4, 5],
+                start: 720,
+                end: 780,
+            },
+            "Etc/UTC".into(),
+        )
+        .unwrap();
+    let id = device
+        .commit_selection_with_exit(
+            plan.clone(),
+            Some(DraftExit {
+                how: ExitHow::Ask { wait_minutes: 0 },
+                opens_minutes: 10,
+                cap: Some(ExitCap {
+                    count: 1,
+                    per: CapPer::Day,
+                }),
+            }),
+        )
+        .unwrap();
+    wait_until(&device, &clock, NOON + MINUTE);
+    assert!(device.rules(NOON + MINUTE)[0].in_force);
+    assert!(device.selection_lift(id.clone()).unwrap().is_none());
+    device.ask_exit(id.clone(), NOON + MINUTE).unwrap();
+    wait_until(&device, &clock, NOON + 2 * MINUTE);
+    assert!(device.selection_lift(id.clone()).unwrap().is_some());
+    wait_until(&device, &clock, NOON + 15 * MINUTE);
+    assert!(device.selection_lift(id.clone()).unwrap().is_none());
+    assert!(device.ask_exit(id.clone(), NOON + 15 * MINUTE).is_err());
+    device.retire_rule(id.clone(), NOON + 15 * MINUTE).unwrap();
+    assert!(!device.retired_selections().unwrap().contains(&id));
+    wait_until(&device, &clock, NOON + 25 * HOUR);
+    assert!(device.retired_selections().unwrap().contains(&id));
+}

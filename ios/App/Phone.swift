@@ -32,6 +32,7 @@ struct Snapshot {
     let pairing: PairingStateView
     let blocks: [Block]
     let missing: Set<String>
+    let localRules: [RuleView]
     let otherRules: [RuleView]
     let clients: [DeviceInfoView]?
     let proposals: [ProposalView]?
@@ -89,19 +90,22 @@ actor Phone {
         let core = try node()
         let status = try core.status()
         if status.zone != TimeZone.current.identifier { core.setZone(zone: TimeZone.current.identifier) }
+        let rules = core.rules(at: Date().milliseconds)
         #if targetEnvironment(simulator)
         let blocks: [Block] = []
         let missing = Set<String>()
         #else
-        let blocks = try LocalStore.reconcile(refresh: core.refreshSelection(plan:))
+        let retired = Set((try? core.retiredSelections()) ?? [])
+        let current = try LocalStore.reconcile(retired: retired, refresh: core.refreshSelection(plan:))
+        let blocks = try updateLifts(current, rules: rules, core: core)
         let activities = Set(DeviceActivityCenter().activities)
         let missing = Set(blocks.filter { $0.phase != .ended && !activities.contains($0.activity) }.map(\.name))
         #endif
         let ids = Set(blocks.compactMap(\.ruleID))
-        let others = core.rules(at: Date().milliseconds).filter { !ids.contains($0.id) }
+        let others = rules.filter { !ids.contains($0.id) }
         return Snapshot(status: status, pairing: try core.pairingState(),
                         blocks: blocks.filter { $0.phase != .ended }.sorted { $0.start < $1.start },
-                        missing: missing, otherRules: others,
+                        missing: missing, localRules: rules.filter { ids.contains($0.id) }, otherRules: others,
                         clients: status.account == nil ? nil : (try? core.devices()),
                         proposals: status.account == nil ? nil : (try? core.proposals()),
                         requests: status.account == nil ? nil : (try? core.unlockRequests(status: .open, forMe: true, ruleId: nil)),
@@ -163,7 +167,7 @@ actor Phone {
         _ = try node().cancelPairing()
     }
 
-    func schedule(selection: FamilyActivitySelection, windows: [DateInterval], allowance: Int?) throws {
+    func schedule(selection: FamilyActivitySelection, windows: [DateInterval], allowance: Int?, repeating: RepeatWindow?, exit: DraftExit?) throws {
         guard selection.valid, !windows.isEmpty else { throw LocalStore.Failure.empty }
         let core = try node()
         if case .waiting = try core.pairingState() { throw LocalStore.Failure.occupied }
@@ -176,12 +180,20 @@ actor Phone {
         let additions = try zip(free, windows).map { slot, window in
             let start = window.start.milliseconds
             let end = window.end.milliseconds
-            let plan = try allowance == nil ? core.prepareSelection(start: start, end: end)
-                                            : core.prepareUsageWindow(start: start, end: end)
+            let plan: Data
+            if let repeating {
+                let schedule = DraftSchedule(days: repeating.weekdays ? [1,2,3,4,5] : [],
+                                             start: UInt16(repeating.start), end: UInt16(repeating.end))
+                plan = try core.prepareRepeatingSelection(first: start, schedule: schedule, zone: repeating.zone)
+            } else if allowance != nil {
+                plan = try core.prepareUsageWindow(start: start, end: end)
+            } else {
+                plan = try core.prepareSelection(start: start, end: end)
+            }
             return Block(name: UUID().uuidString, start: window.start, end: window.end, slot: slot,
-                         selection: selection, allowance: allowance, plan: plan)
+                         selection: selection, allowance: allowance, plan: plan, repeating: repeating)
         }
-        let expired = existing.filter { $0.phase == .ended }.map(\.activity)
+        let expired = existing.filter { $0.phase == .ended }.flatMap { [$0.activity, $0.relock] }
         if !expired.isEmpty { center.stopMonitoring(expired) }
         try LocalStore.locked { file, latest in
             guard latest.map(\.name) == existing.map(\.name) else { throw LocalStore.Failure.occupied }
@@ -199,7 +211,7 @@ actor Phone {
         // Merge IDs into the latest state so a concurrent threshold is never lost.
         if allowance == nil {
             for block in additions {
-                let id = try core.commitSelection(plan: block.plan)
+                let id = try core.commitSelectionWithExit(plan: block.plan, exit: exit)
                 try LocalStore.locked { file, latest in
                     var updated = latest
                     guard let index = updated.firstIndex(where: { $0.name == block.name })
@@ -209,6 +221,64 @@ actor Phone {
                 }
             }
         }
+    }
+
+    func retirement(_ id: String, cancel: Bool) throws {
+        let core = try node()
+        if cancel {
+            try core.keepRule(ruleId: id, at: Date().milliseconds)
+        } else {
+            _ = try core.retireRule(ruleId: id, at: Date().milliseconds)
+        }
+    }
+
+    func useExit(_ id: String, tag: String? = nil, approval: Bool = false) throws {
+        let core = try node()
+        if let tag {
+            try core.scanTag(ruleId: id, tag: tag, at: Date().milliseconds)
+        } else if approval {
+            _ = try core.requestUnlock(ruleId: id, note: nil, expiresInMs: nil)
+        } else {
+            try core.askExit(ruleId: id, at: Date().milliseconds)
+        }
+    }
+
+    // A grant opens only after a separate wakeup has been registered. If
+    // Screen Time refuses, leave the original shields and retry on refresh.
+    private func updateLifts(_ blocks: [Block], rules: [RuleView], core: Device) throws -> [Block] {
+        let center = DeviceActivityCenter()
+        let registered = Set(center.activities)
+        var changed = false
+        for block in blocks where block.phase == .active && block.allowance == nil {
+            guard let id = block.ruleID else { continue }
+            let rule = rules.first { $0.id == id }
+            let until = rule?.lifted == true ? rule?.liftedUntil : nil
+            if until == nil && block.lift == nil { continue }
+            if until != nil && until == block.liftedUntil && registered.contains(block.relock) && block.openNow { continue }
+            var grant: Data?
+            if let until, until > Date().milliseconds, let plan = try? core.selectionLift(ruleId: id) {
+                let date = Date(timeIntervalSince1970: Double(until) / 1000 + 2)
+                func parts(_ date: Date) -> DateComponents {
+                    Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second], from: date)
+                }
+                let alarm = DeviceActivitySchedule(intervalStart: parts(date),
+                    intervalEnd: parts(date.addingTimeInterval(960)), repeats: false)
+                do {
+                    try center.startMonitoring(block.relock, during: alarm)
+                    grant = plan
+                } catch { grant = nil }
+            }
+            try LocalStore.locked { file, latest in
+                var updated = latest
+                guard let i = updated.firstIndex(where: { $0.name == block.name }) else { return }
+                updated[i].lift = grant
+                updated[i].liftedUntil = grant == nil ? nil : until
+                try LocalStore.save(updated, at: file)
+                updated[i].apply()
+                changed = true
+            }
+        }
+        return changed ? try LocalStore.reconcile() : blocks
     }
 
     private func register(_ block: Block, _ center: DeviceActivityCenter) throws {

@@ -13,9 +13,16 @@ struct Block: Codable {
     var reached = false
     var plan: Data
     var ruleID: String?
+    var repeating: RepeatWindow?
+    var lift: Data?
+    var liftedUntil: Int64?
+    var retired: Bool?
+
+    var openNow: Bool { lift.map { selectionPhase(plan: $0) == .active } ?? false }
+    var relock: DeviceActivityName { DeviceActivityName("resume-" + name) }
 
     var activity: DeviceActivityName { DeviceActivityName(name) }
-    var phase: SelectionPhase { selectionPhase(plan: plan) }
+    var phase: SelectionPhase { retired == true ? .ended : selectionPhase(plan: plan) }
 
     static let limit = DeviceActivityEvent.Name("limit")
     var events: [DeviceActivityEvent.Name: DeviceActivityEvent] {
@@ -33,7 +40,10 @@ struct Block: Codable {
         case .ended:
             store.clearAllSettings()
         case .upcoming:
+            if repeating != nil { store.clearAllSettings() }
             return
+        case .active where openNow:
+            store.clearAllSettings()
         case .active where allowance != nil && !reached:
             return
         case .active, .uncertain:
@@ -52,6 +62,9 @@ struct Block: Codable {
         calendar.timeZone = .current
         func components(_ date: Date) -> DateComponents {
             calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        }
+        if let repeating {
+            return repeating.schedule
         }
         return DeviceActivitySchedule(intervalStart: components(start),
                                       // Let the Rust deadline pass before the one end callback.
@@ -103,12 +116,17 @@ enum LocalStore {
     }
 
     static func reconcile(callback: DeviceActivityName? = nil, reached: Bool = false,
+                          retired: Set<String> = [],
                           refresh: ((Data) throws -> Data)? = nil) throws -> [Block] {
         try locked { file, current in
             var blocks = current
             var changed = false
             if reached, let callback { changed = markReached(callback, in: &blocks) }
-            for i in blocks.indices where callback == nil || callback == blocks[i].activity {
+            for i in blocks.indices where callback == nil || callback == blocks[i].activity || callback == blocks[i].relock {
+                if let id = blocks[i].ruleID, retired.contains(id), blocks[i].retired != true {
+                    blocks[i].retired = true
+                    changed = true
+                }
                 if let refresh {
                     let plan = try refresh(blocks[i].plan)
                     if plan != blocks[i].plan {
@@ -127,4 +145,20 @@ enum LocalStore {
 extension FamilyActivitySelection {
     var count: Int { applicationTokens.count + categoryTokens.count + webDomainTokens.count }
     var valid: Bool { (1...50).contains(count) }
+}
+
+struct RepeatWindow: Codable {
+    let start: Int
+    let end: Int
+    let weekdays: Bool
+    let zone: String
+
+    var schedule: DeviceActivitySchedule {
+        func parts(_ minutes: Int, _ seconds: Int) -> DateComponents {
+            DateComponents(timeZone: TimeZone(identifier: zone), hour: minutes / 60,
+                           minute: minutes % 60, second: seconds)
+        }
+        // The engine filters weekends and handles windows spanning midnight.
+        return DeviceActivitySchedule(intervalStart: parts(start, 0), intervalEnd: parts(end, 2), repeats: true)
+    }
 }

@@ -518,7 +518,7 @@ impl From<WayThrough> for DraftExit {
     }
 }
 
-fn way_from_draft(exit: &DraftExit, subject: &PersonId) -> Result<WayThrough, String> {
+pub(crate) fn way_from_draft(exit: &DraftExit, subject: &PersonId) -> Result<WayThrough, String> {
     let how = match &exit.how {
         ExitHow::Ask { wait_minutes } => WayHow::Ask {
             wait_minutes: *wait_minutes,

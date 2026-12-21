@@ -47,7 +47,7 @@ pub use facts::{
     Explanation, Facts, Now, Restriction, RuleState, RulesFrom, StreamFacts,
 };
 pub use prune::{Pruned, Retention};
-pub use time::{day_start, interval_phase, on_its_day, week_start, IntervalPhase};
+pub use time::{day_start, interval_phase, on_its_day, schedule_holds, week_start, IntervalPhase};
 
 use eval::{Act, Bound, Deps, Env, Frame, RuleCache, RuleEntry, View, Waker};
 use index::{Cand, Consent, Dirty, Index};

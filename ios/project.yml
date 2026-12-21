@@ -55,13 +55,14 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: day.killjoy.ios
-        CODE_SIGN_ENTITLEMENTS: ScreenTime.entitlements
+        CODE_SIGN_ENTITLEMENTS: App.entitlements
         PROVISIONING_PROFILE_SPECIFIER: $(PROFILE_Killjoy)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Generated/App.plist
       properties:
         CFBundleDisplayName: Killjoy
+        NFCReaderUsageDescription: Scan a tag you choose to temporarily open a block.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

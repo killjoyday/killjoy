@@ -30,6 +30,21 @@ struct Home: View {
     @State private var frequency = Frequency.once
     @State private var days = 7
     @State private var limit = false
+    @State private var continuous = false
+    @State private var options = WayOptions()
+    @State private var reader = TagReader()
+    private var ongoing: Bool { continuous && frequency != .once && !limit }
+    private var approvers: [DeviceInfoView] {
+        (snapshot?.clients ?? []).filter { $0.valid && ($0.kind != "device" || $0.personId != snapshot?.status.personId) }
+    }
+    private var way: DraftExit? { limit ? nil : options.draft(clients: approvers) }
+    private var repeatWindow: RepeatWindow? {
+        guard ongoing, let first = windows.first else { return nil }
+        let calendar = Calendar.current
+        let minute = calendar.component(.hour, from: first.start) * 60 + calendar.component(.minute, from: first.start)
+        return RepeatWindow(start: minute, end: (minute + minutes) % 1440,
+                            weekdays: frequency == .weekdays, zone: calendar.timeZone.identifier)
+    }
     @State private var removing: DeviceInfoView?
     private var occupied: Bool { snapshot?.blocks.isEmpty == false }
     private var linking: Bool {
@@ -41,7 +56,9 @@ struct Home: View {
         return false
     }
     private var windows: [DateInterval] {
-        (try? frequency.windows(start: start, minutes: limit ? allowance : minutes, days: days, dailyLimit: limit)) ?? []
+        let intervals = (try? frequency.windows(start: start, minutes: limit ? allowance : minutes,
+                                                 days: ongoing ? 7 : days, dailyLimit: limit)) ?? []
+        return ongoing ? Array(intervals.prefix(1)) : intervals
     }
     private var available: Int { LocalStore.capacity - (snapshot?.blocks.count ?? 0) }
     var body: some View {
@@ -114,6 +131,8 @@ struct Home: View {
             frequency = .once
             days = 7
             limit = false
+            continuous = false
+            options = WayOptions()
         }
         message = nil
         showReport = false
@@ -228,9 +247,13 @@ struct Home: View {
             ForEach(Frequency.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
         }.pickerStyle(.segmented)
         if frequency != .once {
-            Stepper("Over \(days) calendar days", value: $days, in: 2...14)
+            if !limit { Toggle("Repeat until retired", isOn: $continuous) }
+            if !ongoing { Stepper("Over \(days) calendar days", value: $days, in: 2...14) }
         }
-        if let last = windows.last {
+        if let schedule = repeatWindow, let first = windows.first {
+            Fact("First block", first.start.formatted(date: .abbreviated, time: .shortened))
+            Text("Repeats in \(schedule.zone). Removal takes 24 hours. Reopen Killjoy after the delay.")
+        } else if let last = windows.last {
             DisclosureGroup("Review \(windows.count) scheduled intervals") {
                 ForEach(windows, id: \.start) { window in
                     Fact(window.start.formatted(date: .abbreviated, time: .shortened),
@@ -245,18 +268,27 @@ struct Home: View {
         if limit {
             Text("Screen Time counts the selection together from the start time. Once you reach the limit it blocks until midnight. Later days start at midnight. Usage stays here.")
         }
-        Text("You can’t shorten these commitments in Killjoy. Screen Time may apply changes when you next use the phone.")
+        if !limit {
+            WaysEditor(options: $options, clients: approvers) {
+                reader.scan { id in
+                    if let id { options.tag = id }
+                    else { message = "No tag read. Check NFC support and try again." }
+                }
+            }
+        }
+        Text("Screen Time may apply changes when you next use the phone.")
             .foregroundStyle(Color.soft)
         Button("Schedule block") {
             let intervals = windows
             run("Couldn’t finish setup. Check status before trying again.") {
-                try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? allowance : nil)
+                try await phone.schedule(selection: selection, windows: intervals, allowance: limit ? allowance : nil,
+                                         repeating: repeatWindow, exit: way)
                 started = true
                 selection = FamilyActivitySelection()
                 go(.status)
             }
         }.buttonStyle(Primary()).disabled(!approved || !selection.valid || windows.isEmpty ||
-            windows.count > available || snapshot == nil || start < Date())
+            windows.count > available || (!limit && options.way != .none && way == nil) || snapshot == nil || start < Date())
     }
 
     @ViewBuilder private var status: some View {
@@ -298,10 +330,19 @@ struct Home: View {
     private func blockRow(_ block: Block, missing: Bool) -> some View {
         let counting = block.allowance != nil && !block.reached && block.phase == .active
         return VStack(alignment: .leading, spacing: 10) {
-            Text(missing ? "Monitor missing" : counting && approved ? "Counting usage" : phaseLabel(block.phase))
+            Text(missing ? "Monitor missing" : block.openNow ? "Temporarily open" : counting && approved ? "Counting usage" : phaseLabel(block.phase))
                 .font(.brand(22, bold: true))
             if let allowance = block.allowance { Text("\(allowance) min limit · this iPhone only") }
-            Text("\(block.start.formatted(date: .abbreviated, time: .shortened)) – \(block.end.formatted(date: .abbreviated, time: .shortened))")
+            if let repeatWindow = block.repeating {
+                Text(repeatWindow.weekdays ? "Weekdays" : "Every day")
+                Text(String(format: "%02d:%02d – %02d:%02d · %@", repeatWindow.start / 60, repeatWindow.start % 60,
+                            repeatWindow.end / 60, repeatWindow.end % 60, repeatWindow.zone))
+            } else {
+                Text("\(block.start.formatted(date: .abbreviated, time: .shortened)) – \(block.end.formatted(date: .abbreviated, time: .shortened))")
+            }
+            if let rule = snapshot?.localRules.first(where: { $0.id == block.ruleID }) {
+                controls(rule, block: block)
+            }
             DisclosureGroup("\(block.selection.count) selected") {
                 ForEach(Array(block.selection.applicationTokens), id: \.self) { Label($0) }
                 ForEach(Array(block.selection.categoryTokens), id: \.self) { Label($0) }
@@ -309,6 +350,56 @@ struct Home: View {
             }.privacySensitive()
             if block.allowance == nil && block.ruleID == nil { Text("Local only. Couldn’t confirm the rule was saved.") }
         }.padding().background(Color.line.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private func controls(_ rule: RuleView, block: Block) -> some View {
+        if let way = rule.draft.exit, block.phase == .active {
+            if let cap = way.cap {
+                Text("Used \(rule.exit?.used ?? 0) of \(cap.count) · opens for \(way.opensMinutes) min")
+            }
+            if block.openNow, let end = block.liftedUntil {
+                Text("Closes \(Date(timeIntervalSince1970: Double(end) / 1000), style: .time)")
+            } else if rule.lifted {
+                Text("Couldn’t schedule the return of this block. Access stays closed.")
+            } else if rule.exit?.waitingForRelay != nil {
+                Text("Waiting for sync")
+            } else if let opens = rule.exit?.opensAt {
+                Text("Reopen Killjoy at \(Date(timeIntervalSince1970: Double(opens) / 1000), style: .time)")
+            } else if rule.exit?.openRequest != nil {
+                Text("Waiting for approval")
+            } else {
+                switch way.how {
+                case .tag:
+                    Button("Scan NFC tag") {
+                        reader.scan { tag in
+                            guard let tag else { message = "No tag read."; return }
+                            run("Tag refused or limit reached.") { try await phone.useExit(rule.id, tag: tag) }
+                        }
+                    }
+                case .approval:
+                    Button("Ask for approval") {
+                        run("Couldn’t request approval.") { try await phone.useExit(rule.id, approval: true) }
+                    }
+                case .ask(let wait):
+                    Button(wait == 0 ? "Use a pass" : "Start \(wait) minute wait") {
+                        run("No uses available. Check the rule and sync status.") { try await phone.useExit(rule.id) }
+                    }
+                case .earn:
+                    Button("Claim earned time") {
+                        run("Time hasn’t been earned here.") { try await phone.useExit(rule.id) }
+                    }
+                }
+            }
+        }
+        if block.repeating != nil {
+            let pending = rule.retiringAt != nil || rule.retiringPendingSync
+            if let date = rule.retiringAt {
+                Text("Retires \(Date(timeIntervalSince1970: Double(date) / 1000).formatted())")
+            }
+            Button(pending ? "Keep rule" : "Retire after 24 hours") {
+                run("Couldn’t change retirement.") { try await phone.retirement(rule.id, cancel: pending) }
+            }.underline()
+        }
     }
 
     @ViewBuilder private var account: some View {

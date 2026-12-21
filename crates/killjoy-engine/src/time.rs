@@ -156,7 +156,7 @@ pub(crate) fn hour_window(tz: Tz, t: TimeMs) -> (TimeMs, TimeMs) {
 /// Whether `now` falls in one of the schedule's windows. Calls `boundary`
 /// with every window start and end from yesterday to eight days ahead, so the
 /// caller can learn when the answer next changes.
-pub(crate) fn schedule_holds(
+pub fn schedule_holds(
     tz: Tz,
     schedule: &Schedule,
     now: TimeMs,
