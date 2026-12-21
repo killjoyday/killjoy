@@ -34,6 +34,7 @@ struct Snapshot {
     let missing: Set<String>
     let otherRules: [RuleView]
     let clients: [DeviceInfoView]?
+    let requests: [UnlockRequestView]?
     let link: AccountLinkStateView
     var monitored: Bool { !blocks.isEmpty && missing.isEmpty }
 
@@ -101,6 +102,7 @@ actor Phone {
                         blocks: blocks.filter { $0.phase != .ended }.sorted { $0.start < $1.start },
                         missing: missing, otherRules: others,
                         clients: status.account == nil ? nil : (try? core.devices()),
+                        requests: status.account == nil ? nil : (try? core.unlockRequests(status: .open, forMe: true, ruleId: nil)),
                         link: try core.accountLinkState())
     }
 
@@ -118,6 +120,22 @@ actor Phone {
     func remove(_ client: DeviceInfoView) throws {
         guard client.canRemove && !client.thisDevice else { throw LocalStore.Failure.unavailable }
         _ = try node().revokeDevice(deviceId: client.id)
+    }
+
+    func inspect(_ code: String) throws -> PairingPreviewView {
+        try node().inspectPairing(code: code)
+    }
+
+    func admit(_ code: String, preview: PairingPreviewView) throws {
+        let current = try inspect(code)
+        guard current.clientId == preview.clientId, current.kind == "device", current.name == preview.name
+        else { throw LocalStore.Failure.unavailable }
+        _ = try node().acceptPairing(code: code)
+    }
+
+    func answer(_ request: UnlockRequestView, grant: Bool) throws {
+        _ = try node().answerUnlockRequest(requestEventId: request.eventId,
+                                           decision: grant ? .grant : .decline, note: nil)
     }
 
     func pair() throws {

@@ -43,43 +43,6 @@ struct Home: View {
         (try? frequency.windows(start: start, minutes: minutes, days: days, dailyLimit: limit)) ?? []
     }
     private var available: Int { LocalStore.capacity - (snapshot?.blocks.count ?? 0) }
-    var body: some Scene { WindowGroup { Home() } }
-}
-
-private enum Page { case welcome, pairing, rule, status, diagnostics, account, devices, usage }
-
-struct Home: View {
-    @Environment(\.scenePhase) private var scene
-    @AppStorage("started") private var started = false
-    @State private var phone = Phone()
-    @State private var snapshot: Snapshot?
-    @State private var page: Page = .welcome
-    @State private var approved = false
-    @State private var busy = false
-    @State private var message: String?
-    @State private var picker = false
-    @State private var selection = FamilyActivitySelection()
-    @State private var draft = FamilyActivitySelection()
-    @State private var start = Date().addingTimeInterval(300)
-    @State private var minutes = 30
-    @State private var showReport = false
-
-    @State private var frequency = Frequency.once
-    @State private var days = 7
-    @State private var limit = false
-    @State private var removing: DeviceInfoView?
-    private var occupied: Bool { snapshot?.blocks.isEmpty == false }
-    private var linking: Bool {
-        if case .waiting = snapshot?.link { return true }
-        return false
-    }
-    private var pairingPending: Bool {
-        if case .waiting = snapshot?.pairing { return true }
-        return false
-    }
-    private var end: Date { start.addingTimeInterval(Double(minutes) * 60) }
-    private var selected: Int { selection.applicationTokens.count }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -304,6 +267,9 @@ struct Home: View {
         Fact("Sync", snapshot?.sync ?? "Checking…")
         if let snapshot, snapshot.status.outbox > 0 { Fact("Waiting to sync", String(snapshot.status.outbox)) }
         if !started { Button("Back to setup") { go(.welcome) }.underline() }
+        if let requests = snapshot?.requests, !requests.isEmpty {
+            Fact("Unlock requests", String(requests.count))
+        }
         if snapshot?.status.account != nil {
             Button("Devices, apps and rules") { go(.devices) }.underline()
         }
@@ -355,6 +321,7 @@ struct Home: View {
 
     @ViewBuilder private var devices: some View {
         title("Account access")
+        AccountActions(phone: phone, requests: snapshot?.requests) { await refresh() }
         if let clients = snapshot?.clients {
             ForEach(clients.filter { $0.valid }, id: \.id) { client in
                 VStack(alignment: .leading) {
