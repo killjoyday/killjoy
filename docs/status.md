@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-21
+
+- The [film credits page](../site/public/credits.html) lists the three source videos for Pleeease — Doors and the edits made to each. The homepage footer links to `/credits`.
+
 ## 2026-12-20
 
 - **Desktop beta distribution**. [Release](releases.md#windows-and-linux-beta) can build and publish Windows Setup, AppImage, Debian and RPM packages for x64. The website generates download redirects and update feeds from the published manifest. The [desktop app](desktop.md) downloads updates in the background and asks before installing. These builds are unsigned. The first release still needs a live upgrade test when a second version is available.
