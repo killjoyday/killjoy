@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-27
+
+- The [Android signup page](../site/public/android.html) and [README](../README.md) now send testers through Google's account chooser to the group's public About page. The previous link opened the members-only conversation list and showed a permission error before signup.
+
 ## 2026-12-21
 
 - The [film credits page](../site/public/credits.html) lists the three source videos for Pleeease — Doors and the edits made to each. The homepage footer links to `/credits`.

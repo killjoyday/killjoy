@@ -4,7 +4,7 @@
 
 Killjoy is free, open-source screen time software that lets you set and enforce limits across your devices.
 
-> **Android app (closed test)** · [**Join the Google Group**](https://groups.google.com/g/killjoy-android-testers), then [**opt in on Google Play**](https://play.google.com/apps/testing/day.killjoy) with the same account to get the download link.
+> **Android app (closed test)** · [**Join the Google Group**](https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgroups.google.com%2Fg%2Fkilljoy-android-testers%2Fabout), then [**opt in on Google Play**](https://play.google.com/apps/testing/day.killjoy) with the same account to get the download link.
 >
 > **Browser extension** · [**Install Killjoy from the Chrome Web Store**](https://chromewebstore.google.com/detail/killjoy-screen-time/fcogpoomfjeebnebnmddbbhcmgcnokhi)
 >
